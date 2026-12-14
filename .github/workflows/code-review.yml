@@ -1,0 +1,742 @@
+name: 代码质量门禁（open-code-review）
+
+# DONE-8 裁定 D3：只 pull_request + workflow_dispatch，去掉 push（push 只能事后报告、
+# 不能真拦，且每次合并重复计费 350K tokens）。
+# D4：结果写 ci-gate-reports 分支；仅回写 job 持 contents: write；commit 带 [skip ci]。
+# 门禁 job name 逐字固定为「ocr 质量门禁」——分支保护 required check 认的是 job name，
+# 不是 workflow name、不是文件名（r3-千问.md §3）。
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: 对比基线（仅 dispatch 时使用）
+        required: false
+        default: main
+
+# 顶层最小权限：只读。写权限只在 report job 内单独提权。
+permissions:
+  contents: read
+
+jobs:
+  # ─────────────────────────────────────────────────────────────
+  # job 1：门禁（read）。name 必须与 required check 逐字一致，不得改。
+  # ─────────────────────────────────────────────────────────────
+  ocr-gate:
+    name: ocr 质量门禁
+    runs-on: ubuntu-latest
+    # r4-workbuddy C5：skipped 的 required check 在 GH 上不算阻断，fork PR 若短路就等于无人拦。
+    # 改为「fork 也跑，但在装任何东西之前显式判红」——fail-closed，不静默放行。
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' }}
+    outputs:
+      verdict:   ${{ steps.gate.outputs.verdict }}
+      exit:      ${{ steps.gate.outputs.gate_exit }}
+      coverage:  ${{ steps.gate.outputs.coverage }}
+      blocked:   ${{ steps.gate.outputs.blocked }}
+
+    env:
+      OCR_PROVIDER: deepseek
+      OCR_MODEL: deepseek-reasoner
+      OCR_FAIL_SEVERITIES: critical,high
+      # 预算只是上限、不是消耗：实际用多少算多少。6 个文件实测 ~86 万；
+      # M1-3 pack.py（257 行）实测 1.67M 触顶，改由仓库变量覆盖，默认仍 160 万。
+      OCR_MAX_TOKENS: ${{ vars.OCR_MAX_TOKENS || '1600000' }}
+      OCR_OUTPUT: ocr-report.json
+      # key 不放 job 级 env：否则每个 step 都能读到，包括未固定版本的安装步骤
+
+    steps:
+      - name: 取代码（需要完整历史才能算 merge-base）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: PR 正文门禁（改了什么 / 怎么验 / 回滚 三栏必填）
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          # 经 env 传入再在 shell 里引用，绝不把 ${{ }} 直接插进命令行（dispatch 输入是用户可控串）。
+          INPUT_BASE: ${{ inputs.base_ref || 'main' }}
+        run: |
+          # M5（design-v4 §11.6 交接行）：纯文本判据，无网络请求。
+          # 缺「改了什么 / 怎么验 / 回滚」任一栏即 fail（exit 非 0）。
+          BASE="${GITHUB_BASE_REF:-}"
+          if [ -z "$BASE" ]; then BASE="${INPUT_BASE}"; fi
+          # 白名单：base_ref 会被拼进 refspec，只允许 ref 名合法字符，挡住 ; $() 反引号等注入。
+          if ! printf '%s' "$BASE" | grep -qE '^[A-Za-z0-9._/-]+$'; then
+            echo "::error::非法 base_ref：${BASE}"; exit 2
+          fi
+          echo "▸ base=$BASE"
+          git fetch --no-tags origin "+refs/heads/${BASE}:refs/remotes/origin/${BASE}"
+          # 判据必须可信：pull_request 下 checkout 的是 merge commit（含 PR 改动），
+          # 若直接跑 PR 工作区的 scripts/check_pr_body.py，被审者把它改成 sys.exit(0) 就能让 required check 永远绿。
+          # 只取 base 分支上的判定脚本到 RUNNER_TEMP 执行；取不到就判红，绝不回退到 PR 工作区副本。
+          if ! git show "origin/${BASE}:scripts/check_pr_body.py" > "$RUNNER_TEMP/check_pr_body.py" 2>/dev/null; then
+            echo "::error::base 分支上没有 scripts/check_pr_body.py，无法用可信判据校验 PR 正文。"
+            exit 2
+          fi
+          echo "▸ 判定脚本来自 origin/${BASE}"
+          python3 "$RUNNER_TEMP/check_pr_body.py"
+
+      - name: 装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 本地安装 open-code-review（无 secret）
+        # 单独成步且本步没有任何 secret：ocr 的 postinstall 会下载二进制，不能让它跑在有 key 的环境里（ocr 第 7 跑实测 high/security）。
+        # 装到仓库本地 node_modules，跑门禁步用显式路径调用，不依赖全局 prefix（run 45922467451 实测全局装跨 step 会丢）。
+        # 必须装在 PR 工作区之外：本步 cwd 是 PR 的 merge commit，若 PR 自带 package.json/.npmrc，npm 会执行它的生命周期钩子（ocr 第 8 跑 high/security）。
+        run: |
+          mkdir -p "$RUNNER_TEMP/ocr"
+          cd "$RUNNER_TEMP/ocr"
+          # 安装日志留痕：失败时也要能在回写包里看到原因（本步无 secret）
+          set -o pipefail
+          # 安装带重试：npm 在本 runner 上偶发失败，重试比换源稳
+          ok=0
+          for i in 1 2 3; do
+            if npm install --no-save --no-audit --no-fund @alibaba-group/open-code-review@1.14.3 2>&1 | tee -a "$RUNNER_TEMP/install.log"; then
+              ok=1; break
+            fi
+            echo "::warning::npm install 第 $i 次失败，5 秒后重试"
+            [ "$i" -lt 3 ] && sleep 5
+          done
+          [ "$ok" = 1 ] || { echo "::error::npm install 三次均失败"; exit 1; }
+          ./node_modules/.bin/ocr --version 2>&1 | tee -a "$RUNNER_TEMP/install.log" || { echo "::error::ocr 装上了但跑不起来"; exit 1; }
+          ./node_modules/.bin/ocr --version
+
+      - name: 确认门禁具备运行条件
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; then
+            echo "::error::fork PR：拿不到仓库 secret，无法验证。按 fail-closed 判红——请由维护者用同仓分支重提，或人工 review 后 admin 合并。"
+            exit 1
+          fi
+          if [ -z "${DEEPSEEK_API_KEY}" ]; then
+            echo "::error::仓库没有配置 DEEPSEEK_API_KEY，门禁无法执行。请在 Settings → Secrets 添加。"
+            exit 1
+          fi
+          # 自检留痕：ocr 到底装成了什么（launcher / 平台二进制 / 悬空 symlink），一并带进回写包。
+          set +e
+          {
+            echo "which=$(command -v ocr || echo NONE)"
+            BIN=$(command -v ocr)
+            echo "--- ls -l $BIN ---"; ls -l "$BIN" 2>&1
+            echo "--- readlink -f ---"; readlink -f "$BIN" 2>&1
+            echo "--- head -3 target ---"; head -3 "$(readlink -f "$BIN")" 2>&1
+            echo "--- ocr --version ---"; ocr --version 2>&1; echo "rc=$?"
+            echo "--- npm ls -g ---"; npm ls -g --depth=0 2>&1 | head -10
+            PKG=$(npm root -g)/@alibaba-group/open-code-review
+            echo "--- pkg bin/ ---"; ls -l "$PKG/bin" 2>&1
+            echo "--- pkg 下可执行 ---"; find "$PKG" -maxdepth 3 -type f -perm -u+x 2>/dev/null | head -20
+            echo "--- 平台二进制候选 ---"; find "$PKG" -maxdepth 4 -type f \( -name 'ocr' -o -name 'ocr-*' -o -name '*.node' \) 2>/dev/null | head -20
+          } > diag-env.log 2>&1
+          set -e
+          cat diag-env.log
+          echo "▸ 此步只做前置检查与留痕；ocr 在跑门禁步内本地安装（run 45922603897 实测：安装前 ocr 尚不存在，此处若强校验会误杀整个 job）"
+
+      - name: 跑门禁
+        id: gate
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          # 经 env 传入再在 shell 里引用，绝不把 ${{ }} 直接插进命令行（dispatch 输入是用户可控串）。
+          INPUT_BASE: ${{ inputs.base_ref || 'main' }}
+        # 不用 continue-on-error 会中断后续上传 artifact，所以先接住再在最后统一拦住
+        continue-on-error: true
+        run: |
+          # 从第一行起就留痕：CI 上任何提前失败都必须能在 gate.log 里看到原因。
+          # 同步重定向而不是 `exec > >(tee ...)`：进程替换异步，脚本返回时 tee 可能没写完（ocr 实测）。
+          # 关键：先把真实 stdout/stderr 存到 fd3/fd4，再重定向；否则结尾 cat 会把日志写回自己（ocr critical）。
+          exec 3>&1
+          exec > gate.log 2>&1
+          # 不开 set -x：这份日志会 commit 进 ci-gate-reports 分支，GH 的日志密钥屏蔽对已提交文件无效（ocr 第 9 跑 high/security）。
+          BASE="${GITHUB_BASE_REF:-}"
+          if [ -z "$BASE" ]; then BASE="${INPUT_BASE}"; fi
+          # 白名单：base_ref 会被拼进 refspec，只允许 ref 名合法字符，挡住 ; $() 反引号等注入。
+          if ! printf '%s' "$BASE" | grep -qE '^[A-Za-z0-9._/-]+$'; then
+            echo "::error::非法 base_ref：${BASE}"; exit 2
+          fi
+          echo "▸ base=$BASE"
+          git fetch --no-tags origin "+refs/heads/${BASE}:refs/remotes/origin/${BASE}"
+          # 二进制由上一步装进仓库本地，这里只把它放到 PATH 前面；不再让本步（有 key）执行任何安装。
+          export PATH="$RUNNER_TEMP/ocr/node_modules/.bin:$PATH"
+          command -v ocr >/dev/null && ocr --version || { echo "::error::ocr 不可用，无法评审"; exit 2; }
+          # r4-workbuddy C4：PR 下 checkout 的是 merge commit，直接跑 scripts/ 等于让被审者自带判据。
+          # 只取 base 分支上的判定脚本到 /tmp 执行；取不到就判红，绝不回退到 PR 里的副本。
+          if ! git show "origin/${BASE}:scripts/quality-gate.sh" > /tmp/gate-base.sh 2>/dev/null; then
+            echo "::error::base 分支上没有 scripts/quality-gate.sh，无法用可信判据评审。"
+            exit 2
+          fi
+          echo "▸ 判定脚本来自 origin/${BASE}"
+          set +e
+          # 全量留痕：CI 上出错时日志不进 artifact，无法回读，故 tee 到 gate.log 随回写包一起带走。
+          bash /tmp/gate-base.sh --from "origin/${BASE}"
+          RC=$?
+          # ocr 第 10 跑指出：sed || true 会吞掉替换失败，且只扫 gate.log 一个文件不够。
+          # 改成 fail-closed：扫 gate.log 和 ocr-report.json，任何一个仍含密钥就判红、不上传（宁可没有报告，也不泄密）。
+          # ocr 第 11 跑 critical：上一版只 exit 2，但 gate.log 已落在工作区，后续 if: always() 的组装/上传步骤照样会把它带走。
+          # 所以必须就地抹除；抹不掉就把文件清空（宁可丢日志，不可泄密）。
+          if [ -n "${DEEPSEEK_API_KEY:-}" ]; then
+            for f in gate.log ocr-report.json; do
+              [ -f "$f" ] || continue
+              if grep -qF "${DEEPSEEK_API_KEY}" "$f"; then
+                sed -i "s|${DEEPSEEK_API_KEY}|***MASKED***|g" "$f" 2>/dev/null || true
+                if grep -qF "${DEEPSEEK_API_KEY}" "$f"; then
+                  : > "$f"
+                  echo "::warning::$f 抹除失败，已清空以防泄密"
+                else
+                  echo "▸ $f 命中密钥，已就地抹除"
+                fi
+              fi
+            done
+          fi
+          set -e
+          # 把真实退出码也写进 output：判定层 emit 只给 verdict/coverage/blocked，不给 exit。
+          echo "gate_exit=${RC}" >> "$GITHUB_OUTPUT"
+          # 同步回显到 Actions 日志：写 fd3（真实 stdout），不是 fd2——fd2 已指向 gate.log
+          { cat gate.log 2>/dev/null || true; } 1>&3
+          exit "${RC}"
+
+      - name: 把问题标到具体代码行
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          p = os.environ.get("OCR_OUTPUT", "ocr-report.json")
+          if not os.path.exists(p):
+              raise SystemExit(0)
+          d = json.load(open(p))
+          for c in d.get("comments") or []:
+              if (c.get("severity") or "").lower() not in ("critical", "high"):
+                  continue
+              msg = (c.get("content") or "").replace("\n", " ").replace("%", "%25").replace("\r", "")
+              print(f"::error file={c.get('path')},line={c.get('start_line')}::[{c.get('severity')}] {msg[:400]}")
+          PY
+
+      - name: 上传评审报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ocr-report
+          path: ocr-report.json
+          if-no-files-found: warn
+
+      # 组装回写产物放在 read 权限侧：只解析 JSON 文本，绝不执行来自 PR 的任何脚本。
+      # 字段逐字对齐 r3-千问.md §2.1/§2.2，目录按裁定 D4 = ci-gate-reports/<run_id>/。
+      - name: 组装 meta.txt / report.json / index 行
+        id: pack
+        if: always()
+        env:
+          V_VERDICT:   ${{ steps.gate.outputs.verdict }}
+          V_EXIT:      ${{ steps.gate.outputs.gate_exit }}
+          V_COVERAGE:  ${{ steps.gate.outputs.coverage }}
+          V_BLOCKED:   ${{ steps.gate.outputs.blocked }}
+          V_RUN_ID:    ${{ github.run_id }}
+          V_SHA:       ${{ github.event.pull_request.head.sha || github.sha }}
+          V_REF:       ${{ github.ref }}
+          V_PR:        ${{ github.event.pull_request.number || '' }}
+          V_PROVIDER:  deepseek
+          V_TOOL:      open-code-review@1.14.3
+          V_CHECK:     ocr 质量门禁
+        run: |
+          mkdir -p bundle
+          # 诊断留痕：门禁日志 + 关键环境（secrets 已被 GH 自动 mask），方便事后不用 gh 也能查因。
+          cp gate.log bundle/gate.log 2>/dev/null || echo "(no gate.log)" > bundle/gate.log
+          cp "$RUNNER_TEMP/install.log" bundle/install.log 2>/dev/null || echo "(no install.log)" > bundle/install.log
+          cp diag-env.log bundle/diag-env.log 2>/dev/null || true
+          { echo "event=${GITHUB_EVENT_NAME}"; echo "base_ref=${GITHUB_BASE_REF}"; echo "head_sha=${GITHUB_SHA}"; echo "ocr_bin=$(command -v ocr || echo MISSING)"; echo "report_exists=$([ -f "${OCR_OUTPUT:-ocr-report.json}" ] && echo yes || echo no)"; } > bundle/diag.txt
+          python3 - <<'PY'
+          import json, os, datetime
+          E = os.environ
+          rep_path = E.get("OCR_OUTPUT", "ocr-report.json")
+          try:
+              d = json.load(open(rep_path))
+          except Exception:
+              d = {}
+          summary  = d.get("summary") or {}
+          cov      = (d.get("manifest") or {}).get("coverage") or {}
+          comments = d.get("comments") or []
+          warns    = d.get("warnings") or []
+          findings = {}
+          for c in comments:
+              s = str((c.get("severity") or "unknown")).lower()
+              findings[s] = findings.get(s, 0) + 1
+          for k in ("critical", "high", "medium", "low"):
+              findings.setdefault(k, 0)
+
+          # fail-closed：判定层没 emit（脚本崩/没装 ocr）时，绝不能让空 verdict 流向 pass
+          verdict = (E.get("V_VERDICT") or "").strip() or "error"
+          allowed = {"pass", "blocked", "degraded", "na", "error"}
+          if verdict not in allowed:
+              verdict = "error"
+          raw_exit = (E.get("V_EXIT") or "").strip()
+          try:
+              exit_code = int(raw_exit)
+          except ValueError:
+              exit_code = 2
+          # 千问 §1 硬规则：仅 pass/na 出 0，其余必非 0。两者冲突时取更严的一侧。
+          if verdict in ("pass", "na"):
+              if exit_code != 0:
+                  verdict = "error"
+          elif exit_code == 0:
+              exit_code = 2
+
+          pr_raw = (E.get("V_PR") or "").strip()
+          pr = int(pr_raw) if pr_raw.isdigit() else None
+          ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          run_id = E.get("V_RUN_ID") or "local"
+          report = {
+              "run_id":      run_id,
+              "sha":         E.get("V_SHA") or "",
+              "ref":         E.get("V_REF") or "",
+              "pr_number":   pr,
+              "verdict":     verdict,
+              "exit":        exit_code,
+              "reviewable":  len(cov.get("selected") or []),
+              "coverage":    int(E.get("V_COVERAGE") or summary.get("files_reviewed") or 0),
+              "findings":    findings,
+              "warnings_hit": [str((w or {}).get("type") or "") for w in warns if (w or {}).get("type")],
+              "tokens_used": int(summary.get("total_tokens") or 0),
+              "provider":    E.get("V_PROVIDER") or "",
+              "tool":        E.get("V_TOOL") or "",
+              "check_name":  E.get("V_CHECK") or "",
+              "ts":          ts,
+          }
+          with open("bundle/report.json", "w", encoding="utf-8") as f:
+              json.dump(report, f, ensure_ascii=False)
+              f.write("\n")
+          with open("bundle/meta.txt", "w", encoding="utf-8") as f:
+              f.write("\n".join([
+                  f"run_id={run_id}",
+                  f"sha={report['sha']}",
+                  f"verdict={verdict}",
+                  f"exit={exit_code}",
+                  f"reviewable={report['reviewable']}",
+                  f"coverage={report['coverage']}",
+                  f"high={findings.get('high', 0)}",
+                  f"degraded={'true' if verdict == 'degraded' else 'false'}",
+                  f"pr={'' if pr is None else pr}",
+                  f"check={report['check_name']}",
+                  f"trigger={os.environ.get('GITHUB_EVENT_NAME','')}",
+                  # GitHub check 的 conclusion 词表只有 success/failure/neutral/...，「blocked」不是合法值，验收脚本按 failure 认。
+                  f"conclusion={'success' if exit_code == 0 else 'failure'}",
+                  f"files_reviewed={report['coverage']}",
+                  f"run_url={os.environ.get('GITHUB_SERVER_URL','')}/{os.environ.get('GITHUB_REPOSITORY','')}/actions/runs/{run_id}",
+                  f"audit_only=false",
+                  f"ts={ts}",
+              ]) + "\n")
+          # index.jsonl 一行一 run，字段取 report 的 run_id/sha/verdict/high/coverage/ts（§2.3）
+          with open("bundle/index.line", "w", encoding="utf-8") as f:
+              f.write(json.dumps({
+                  "run_id": run_id, "sha": report["sha"], "verdict": verdict,
+                  "high": findings.get("high", 0), "coverage": report["coverage"], "ts": ts,
+              }, ensure_ascii=False) + "\n")
+          print("::notice::组装完成 verdict=%s exit=%s reviewable=%s coverage=%s" %
+                (verdict, exit_code, report["reviewable"], report["coverage"]))
+          PY
+          cat bundle/meta.txt
+
+      - name: 上传回写包
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-report-bundle
+          path: bundle/
+          if-no-files-found: error
+
+      # 千问 §1 L19：绿/红由 verdict 决定，不由脚本裸 outcome 决定；verdict 缺失按 error 处理。
+      - name: 门禁不通过则阻断合并
+        if: always()
+        env:
+          V: ${{ steps.gate.outputs.verdict }}
+          E: ${{ steps.gate.outputs.gate_exit }}
+        run: |
+          # r4-workbuddy C3：只看 verdict 会被「emit pass + exit≠0」骗成绿灯，必须与真实退出码交叉验证。
+          # ocr 实测（第 7 跑）：这里原来写 outputs.exit，但该 step 只写 gate_exit，取值恒为空。
+          V="${V:-}"
+          E="${E:-}"
+          case "${V}" in
+            pass|na)
+              if [ "${E}" = "0" ]; then echo "▸ 门禁放行：verdict=${V} exit=0"; exit 0; fi
+              echo "::error::门禁结论与退出码劈裂：verdict=${V} 但 exit=${E:-<缺失>}，按未通过处理。"
+              exit 1 ;;
+            *) echo "::error::质量门禁未通过（verdict=${V:-<缺失>} exit=${E:-<缺失>}，详见 ocr-report artifact）"; exit 1 ;;
+          esac
+
+  # ─────────────────────────────────────────────────────────────
+  # job 2：回写（唯一持 contents: write 的 job）
+  # 硬约束：不 checkout PR 代码、不执行任何来自 PR 的脚本，只搬运 artifact 文本。
+  # ─────────────────────────────────────────────────────────────
+  report:
+    name: 回写门禁结果
+    needs: ['ocr-gate']
+    # always()：门禁红/蓝都要留记录；但 fork PR（gate 被 skip）与 dispatch 外的跳过态不回写。
+    if: ${{ always() && needs['ocr-gate'].result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # A 方案（08-交接）：评论走 REST，需要 PR 写权限。fork PR 的 token 恒为只读，
+      # 拿不到时评论步只告警不判红——门禁结论以 job「ocr 质量门禁」为准。
+      pull-requests: write
+    steps:
+      - name: 下载回写包
+        uses: actions/download-artifact@v4
+        with:
+          name: gate-report-bundle
+          path: bundle
+
+      - name: 下载评审明细（可能不存在，缺了不判红）
+        # 门禁在「装 ocr / 前置检查」阶段就失败时不会有这个 artifact。缺了照样要发评论，
+        # 由评论步在正文里说明「没有明细」，绝不能让评论步把 job 弄崩。
+        if: ${{ always() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ocr-report
+          path: ocr
+
+      - name: 写 ci-gate-reports 分支并推送
+        env:
+          RUN_ID: ${{ github.run_id }}
+          REPO:   ${{ github.repository }}
+          TOKEN:  ${{ github.token }}
+        run: |
+          set -euo pipefail
+          DEST="ci-gate-reports/${RUN_ID}"
+          # 幂等：job re-run / 步骤重跑时 wb 可能残留，先清掉，否则 remote add 会报 already exists。
+          rm -rf wb
+          git init -q wb
+          cd wb
+          git config user.name  "ocr-gate-bot"
+          git config user.email "ocr-gate-bot@users.noreply.github.com"
+          # token 只进 remote URL，不回显、不写入任何被提交的文件（GH 会 mask，仍避免 echo）。
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}.git"
+          if git ls-remote --exit-code --heads origin ci-gate-reports >/dev/null 2>&1; then
+            git fetch -q --depth=50 origin ci-gate-reports
+            git checkout -q -B ci-gate-reports FETCH_HEAD
+          else
+            git checkout -q --orphan ci-gate-reports
+          fi
+          mkdir -p "${DEST}" ci-gate-reports
+          cp ../bundle/report.json "${DEST}/report.json"
+          cp ../bundle/meta.txt    "${DEST}/meta.txt"
+          cp ../bundle/install.log "${DEST}/install.log" 2>/dev/null || true
+          cp ../bundle/gate.log    "${DEST}/gate.log" 2>/dev/null || true
+          cp ../bundle/diag-env.log "${DEST}/diag-env.log" 2>/dev/null || true
+          cp ../bundle/diag.txt    "${DEST}/diag.txt" 2>/dev/null || true
+          # ocr 第 11 跑指出：共享的 index.jsonl 是并发冲突的唯一来源，而它本来就是可重建的派生数据。
+          # 每个 run 一个独立目录（RUN_ID 唯一），去掉共享文件后并发 push 不再冲突。
+          git add -A ci-gate-reports
+          if git diff --cached --quiet; then
+            echo "▸ 无变更，跳过提交"; exit 0
+          fi
+          VERDICT=$(grep '^verdict=' ../bundle/meta.txt | cut -d= -f2)
+          git commit -q -m "gate: ${VERDICT} run ${RUN_ID} [skip ci]"
+          # 多 PR 并发写同一分支会 non-fast-forward：拉回 rebase 后重试，最多 3 次。
+          for i in 1 2 3; do
+            if git push -q origin HEAD:ci-gate-reports; then
+              echo "▸ 已推送 run=${RUN_ID} verdict=${VERDICT}"; exit 0
+            fi
+            echo "▸ push 冲突，rebase 后重试 ${i}/3"
+            git fetch -q --depth=50 origin ci-gate-reports || exit 1
+            # 目录互不相交，rebase 理论上可直接过；真冲突就放弃重排、以远端为准重建本 run 目录。
+            if ! git rebase -q FETCH_HEAD; then
+              git rebase --abort 2>/dev/null || true
+              git reset -q --hard FETCH_HEAD
+              mkdir -p "${DEST}"
+              cp ../bundle/report.json "${DEST}/report.json"
+              cp ../bundle/meta.txt    "${DEST}/meta.txt"
+              cp ../bundle/gate.log    "${DEST}/gate.log" 2>/dev/null || true
+              cp ../bundle/diag.txt    "${DEST}/diag.txt" 2>/dev/null || true
+              cp ../bundle/diag-env.log "${DEST}/diag-env.log" 2>/dev/null || true
+              git add -A ci-gate-reports
+              git commit -q -m "gate: ${VERDICT} run ${RUN_ID} [skip ci]" || true
+            fi
+          done
+          echo "::error::回写失败（3 次重试后仍冲突）；门禁结论以 job「ocr 质量门禁」为准，不受本 job 影响"
+          exit 1
+
+      # ── A 方案（08-交接）：把评审结果写回 PR 对话区 ──────────────────────
+      # 幂等：正文带 <!-- ocr-gate --> 标记，先 GET 找旧评论，命中就 PATCH 覆盖，没有才 POST。
+      # 只在 pull_request 事件执行（workflow_dispatch 没有 PR 号）。
+      # 权限不足（fork PR 的 token 恒为只读 / 仓库没开 pull-requests: write）只告警不判红：
+      # 门禁结论以 job「ocr 质量门禁」为准，评论是旁路，不能因为发不出评论改变合并判定。
+      # 硬约束沿用本 job：只读 artifact 文本 + 调 REST API，不 checkout、不执行任何来自 PR 的脚本。
+      - name: 把评审结果写回 PR 对话区
+        if: ${{ always() && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN:   ${{ github.token }}
+          REPO:       ${{ github.repository }}
+          PR:         ${{ github.event.pull_request.number }}
+          RUN_ID:     ${{ github.run_id }}
+          SERVER:     ${{ github.server_url }}
+          CHECK_NAME: ocr 质量门禁
+          BUNDLE_DIR: bundle
+          OCR_DIR:    ocr
+        run: |
+          python3 - <<'PY'
+          # -*- coding: utf-8 -*-
+          """把 ocr 门禁结论写成一条幂等的 PR 评论（不依赖 gh，只用 urllib）。"""
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          E = os.environ
+          MARKER = "<!-- ocr-gate -->"
+          MAX_BODY = 65000          # GitHub 硬上限 65536，留余量
+          HARD = ("critical", "high")
+          MAX_LIST = 25             # 单档最多列 25 条，避免正文爆掉
+
+          def env(k, d=""):
+              return (E.get(k) or d).strip()
+
+          def load_json(path):
+              try:
+                  with open(path, encoding="utf-8") as f:
+                      return json.load(f)
+              except Exception:
+                  return {}
+
+          token = env("GH_TOKEN")
+          repo = env("REPO")
+          pr = env("PR")
+          check = env("CHECK_NAME", "ocr 质量门禁")
+
+          if not pr.isdigit():
+              print("▸ 没有 PR 号（非 pull_request 触发），跳过 PR 评论")
+              sys.exit(0)
+          if not repo or "/" not in repo or not token:
+              print("::warning::缺少 REPO/GH_TOKEN，跳过 PR 评论")
+              sys.exit(0)
+
+          server = env("SERVER", "https://github.com").rstrip("/")
+          API = "https://api.github.com" if server.endswith("github.com") else server + "/api/v3"
+
+          def call(method, path, payload=None):
+              """返回 (status, json)。401/403 直接抛 HTTPError 给上层判「没权限」。"""
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              headers = {
+                  "Authorization": "Bearer " + token,
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "ocr-gate-comment",
+              }
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              code, body = 0, ""
+              for attempt in (1, 2, 3):
+                  req = urllib.request.Request(API + path, data=data, method=method, headers=headers)
+                  try:
+                      with urllib.request.urlopen(req, timeout=30) as r:
+                          raw = r.read().decode("utf-8") or "null"
+                          try:
+                              return r.status, json.loads(raw)
+                          except Exception:
+                              return r.status, {"raw": raw[:400]}
+                  except urllib.error.HTTPError as e:
+                      if e.code in (401, 403):
+                          raise
+                      try:
+                          body = e.read().decode("utf-8", "replace")[:400]
+                      except Exception:
+                          body = ""
+                      code = e.code
+                      if e.code == 429 or 500 <= e.code < 600:
+                          time.sleep(2 * attempt)
+                          continue
+                      return code, {"message": body}
+                  except Exception as e:                      # 网络抖动 / 超时
+                      code, body = 0, str(e)[:400]
+                      time.sleep(2 * attempt)
+              return code, {"message": body}
+
+          report = load_json(os.path.join(env("BUNDLE_DIR", "bundle"), "report.json"))
+          if not report:
+              print("::warning::没有 bundle/report.json，跳过 PR 评论（门禁结论见 job 日志）")
+              sys.exit(0)
+          ocr = load_json(os.path.join(env("OCR_DIR", "ocr"), "ocr-report.json"))
+          comments = ocr.get("comments") or []
+          findings = report.get("findings") or {}
+
+          def one_line(s, limit=400):
+              return " ".join(str(s or "").split())[:limit]
+
+          hard = [c for c in comments if str(c.get("severity") or "").lower() in HARD]
+          soft = [c for c in comments if str(c.get("severity") or "").lower() not in HARD]
+          hard_cnt = int(findings.get("critical") or 0) + int(findings.get("high") or 0)
+          soft_cnt = int(findings.get("medium") or 0) + int(findings.get("low") or 0)
+
+          verdict = str(report.get("verdict") or "error")
+          title = {
+              "pass":     "代码门禁：通过 ✅",
+              "blocked":  "代码门禁：未通过 ❌",
+              "degraded": "代码门禁：未审完 ⚠️",
+              "na":       "代码门禁：无可审文件 ⚪",
+          }.get(verdict, "代码门禁：门禁异常 ❌")
+
+          run_id = str(report.get("run_id") or env("RUN_ID") or "")
+          run_url = "%s/%s/actions/runs/%s" % (server, repo, run_id)
+          sha7 = (str(report.get("sha") or "") or "-")[:7]
+
+          L = [MARKER, "## " + title, ""]
+          L.append("> 本评论由 `%s` 自动生成并维护：**同一个 PR 后续每次重跑都会覆盖更新这一条**，"
+                   "不会新增重复评论。" % check)
+          L.append("")
+          L.append("| 项 | 值 |")
+          L.append("| --- | --- |")
+          L.append("| 结论 | `%s`（exit %s） |" % (verdict, report.get("exit", "-")))
+          L.append("| 必须修复 | **%d** 条（critical/high） |" % hard_cnt)
+          L.append("| 提示级 | %d 条（medium/low，不阻断） |" % soft_cnt)
+          L.append("| 审阅覆盖 | %s / %s 个可审文件 |"
+                   % (report.get("coverage", 0), report.get("reviewable", 0)))
+          L.append("| 提交 | `%s` |" % sha7)
+          L.append("| 运行 | [%s](%s) |" % (run_id or "run", run_url))
+          L.append("")
+
+          if hard:
+              L.append("### 必须修复（%d 条，critical/high）" % len(hard))
+              L.append("")
+              for i, c in enumerate(hard[:MAX_LIST], 1):
+                  L.append("%d. `%s:%s` **[%s/%s]** %s" % (
+                      i, c.get("path") or "?", c.get("start_line") or "?",
+                      c.get("severity") or "?", c.get("category") or "-",
+                      one_line(c.get("content"))))
+              L.append("")
+              if len(hard) > MAX_LIST:
+                  L.append("… 另有 %d 条未列出，见本次 run 的 `ocr-report` artifact。"
+                           % (len(hard) - MAX_LIST))
+                  L.append("")
+          elif hard_cnt > 0:
+              L.append("### 必须修复（%d 条）" % hard_cnt)
+              L.append("")
+              L.append("明细 artifact 没拿到（门禁在评审前就失败了），逐条问题请看 `gate.log` 与 run 日志。")
+              L.append("")
+
+          if soft:
+              L.append("<details><summary>提示级 %d 条（不阻断合并，点开查看）</summary>" % len(soft))
+              L.append("")
+              for c in soft[:MAX_LIST]:
+                  L.append("- `%s:%s` [%s/%s] %s" % (
+                      c.get("path") or "?", c.get("start_line") or "?",
+                      c.get("severity") or "?", c.get("category") or "-",
+                      one_line(c.get("content"), 240)))
+              if len(soft) > MAX_LIST:
+                  L.append("- … 另有 %d 条，见 `ocr-report` artifact" % (len(soft) - MAX_LIST))
+              L.append("")
+              L.append("</details>")
+              L.append("")
+
+          hint = {
+              "blocked":  "修掉上面的问题再 push，本评论会自动更新；全部修复后 check 才会变绿、Merge 按钮才可用。",
+              "pass":     "没有 critical/high 发现，check 已放行。注意口径：**过了门禁不等于代码合格**，该类工具以召回换精度。",
+              "degraded": "评审没跑完（token 预算截断）——这一档**既不是通过也不是失败**，门禁保持红色。"
+                          "缩小 diff 或调高 `OCR_MAX_TOKENS` 后重跑。",
+              "na":       "本次改动没有可审文件（纯文档/配置），按预期豁免。**这不叫通过**，只是没东西可审。",
+              "error":    "评审没跑成（provider 报错 / 超时 / 判定层拿不到报告），按 fail-closed 判红。详见 run 日志与 `gate.log`。",
+          }.get(verdict)
+          if hint:
+              L.append(hint)
+              L.append("")
+
+          L.append("---")
+          L.append("<sub>`%s` · run [%s](%s)｜门禁能拦、能绿、能留证据；但拦住的是工具报出来的问题，漏报是常态。</sub>"
+                   % (check, run_id or "-", run_url))
+
+          body = "\n".join(L)
+          if len(body) > MAX_BODY:
+              body = body[:MAX_BODY - 80] + "\n\n…（正文过长已截断，完整明细见本次 run 的 artifact）\n"
+
+          try:
+              found = None
+              page = 1
+              while page <= 10 and found is None:
+                  st, arr = call("GET", "/repos/%s/issues/%s/comments?per_page=100&page=%d"
+                                        % (repo, pr, page))
+                  if st != 200 or not isinstance(arr, list):
+                      print("::error::读取 PR 评论失败 HTTP %s：%s" % (st, arr))
+                      sys.exit(1)
+                  for c in arr:
+                      login = ((c.get("user") or {}).get("login") or "")
+                      if MARKER in (c.get("body") or "") and login.endswith("[bot]"):
+                          found = c
+                          break
+                  if len(arr) < 100:
+                      break
+                  page += 1
+
+              if found:
+                  st, res = call("PATCH", "/repos/%s/issues/comments/%s" % (repo, found.get("id")),
+                                 {"body": body})
+                  action = "更新"
+              else:
+                  st, res = call("POST", "/repos/%s/issues/%s/comments" % (repo, pr),
+                                 {"body": body})
+                  action = "新建"
+
+              if st in (200, 201):
+                  print("▸ 已%s PR #%s 门禁评论：%s"
+                        % (action, pr, (res or {}).get("html_url") or "(无 html_url)"))
+                  print("::notice::PR 评论已%s：%s" % (action, title))
+              else:
+                  print("::error::写 PR 评论失败 HTTP %s：%s" % (st, res))
+                  sys.exit(1)
+          except urllib.error.HTTPError as e:
+              detail = ""
+              try:
+                  detail = e.read().decode("utf-8", "replace")[:300]
+              except Exception:
+                  pass
+              if e.code in (401, 403):
+                  print("::warning::没有 PR 评论写权限（fork PR 的 token 恒为只读，或仓库 Actions 未开放 "
+                        "pull-requests: write）——已跳过评论；门禁结论不受影响，仍以 job「%s」为准。" % check)
+                  print("::warning::HTTP %s %s" % (e.code, detail))
+                  sys.exit(0)
+              print("::error::写 PR 评论失败 HTTP %s：%s" % (e.code, detail))
+              sys.exit(1)
+          PY
+
+  # ─────────────────────────────────────────────────────────────
+  # job 3：CodeReview（串行在门禁之后；用 SillyGirl-bot 自己的身份审、批、合）
+  # 为什么必须用 bot 的 PAT：required approvals 只认「有写权限的账号」投的 review，
+  # GITHUB_TOKEN 投的 approve 一律不计。而且 review / approve / merge 必须同一身份，
+  # 跨身份的 changes requested 会把自己那条 approve 挡在外面。
+  # 安全：脚本只从 base 取；本 job 的 github.token 只读，写操作全靠 bot PAT。
+  # ─────────────────────────────────────────────────────────────
+  codereview:
+    name: CodeReview 评审
+    needs: ['ocr-gate']
+    # 严格串行：门禁没过就完全不评审，不留逃生通道。
+    if: ${{ github.event_name == 'pull_request' && needs['ocr-gate'].result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: 取 base 分支（脚本只从 base 取，不用 PR 里的）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: 评审并写回
+        env:
+          GH_TOKEN: ${{ secrets.SILLYGIRL_BOT_TOKEN }}
+          REPO: ${{ github.repository }}
+          LLM_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          LLM_BASE: ${{ vars.LLM_BASE || 'https://api.deepseek.com' }}
+          MODEL: ${{ vars.CODEREVIEW_MODEL || 'deepseek-chat' }}
+          AUTO_MERGE: ${{ vars.CODEREVIEW_AUTO_MERGE || '0' }}
+          BLOCK_SEVERITIES: ${{ vars.BLOCK_SEVERITIES || 'critical' }}
+        run: |
+          # 脚本还没合进 base 时（就是这个 PR 本身）跳过，不判红。
+          if [ ! -f scripts/code-review.py ]; then
+            echo "::notice::base 上还没有 scripts/code-review.py（链路尚未合入），跳过评审"
+            exit 0
+          fi
+          python3 scripts/code-review.py --pr "${{ github.event.pull_request.number }}"

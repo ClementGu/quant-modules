@@ -1,0 +1,72 @@
+name: CodeReview 合并收尾
+
+# 为什么不放在门禁 workflow 里当第 4 个 job：
+#   评审 job 自己就是一个 status check。它跑着的时候 PR 的 mergeable_state 恒为 unstable，
+#   PUT /merge 被拒（"not mergeable"）、GraphQL enablePullRequestAutoMerge 也被拒
+#   （"Pull request is in unstable status"）；等它跑完变 clean 时 job 已结束，没人合 —— 死锁。
+#   workflow_run 触发的 workflow 跑在默认分支上下文，它的 check 不挂在 PR 的 head 上，
+#   因此能在这个时间点干净地合并。
+#
+# 只做一件事：拿门禁 workflow 的 head_sha 对应的 PR，交给 merge-approved.py 逐条判定后合并。
+# 判定不全满足就只打日志，绝不猜着合。
+
+on:
+  workflow_run:
+    workflows: ["代码质量门禁（open-code-review）"]
+    types: [completed]
+
+# permissions 只约束 GITHUB_TOKEN；本 job 的合并动作走 secrets.SILLYGIRL_BOT_TOKEN（PAT），
+# 权限由那个账号在仓库里的角色决定（SillyGirl-bot 是 Write）。所以这里保持只读、不放大。
+permissions:
+  contents: read
+
+concurrency:
+  group: codereview-merge-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    # 门禁整体成功才收尾；失败/取消都不合
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取默认分支（脚本只认 main 上的版本，不用 PR 里的）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+
+      - name: 合并 bot 已批准的 PR
+        env:
+          GH_TOKEN: ${{ secrets.SILLYGIRL_BOT_TOKEN }}
+          REPO: ${{ github.repository }}
+          BOT_LOGIN: SillyGirl-bot
+          MERGE_METHOD: squash
+          EVENT_PATH: ${{ github.event_path }}
+          # 开关必须一处生效两处：本 workflow 与 code-review.py 都读同一个变量，
+          # 否则「把 AUTO_MERGE 关掉」只关了评审 job 那一侧，收尾这一侧照合不误。
+          AUTO_MERGE: ${{ vars.CODEREVIEW_AUTO_MERGE || '0' }}
+        run: |
+          set -euo pipefail
+          if [ "${AUTO_MERGE}" != "1" ]; then
+            echo "▸ AUTO_MERGE=${AUTO_MERGE}（非 1），收尾不合；要自动合并请把仓库变量 CODEREVIEW_AUTO_MERGE 置 1"
+            exit 0
+          fi
+          # 这里不能写 heredoc：run: | 是字面块标量，heredoc 正文顶格会把块提前截断，
+          # 整份 workflow 直接不是合法 YAML（ocr 第 14 跑据此判 critical，属实）。改用单行 -c。
+          PRS=$(python3 -c 'import json,os;d=json.load(open(os.environ["EVENT_PATH"]));print(" ".join(str(p["number"]) for p in ((d.get("workflow_run") or {}).get("pull_requests") or []) if p.get("number")))')
+          if [ -z "${PRS// /}" ]; then
+            echo "▸ 本次运行的 head 上没有关联 PR，按 head sha 反查一次"
+            PRS=$(python3 -c 'import json,os,urllib.request as u;d=json.load(open(os.environ["EVENT_PATH"]));sha=(d.get("workflow_run") or {}).get("head_sha","");r=u.Request("https://api.github.com/repos/%s/commits/%s/pulls"%(os.environ["REPO"],sha),headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json"});print(" ".join(str(p["number"]) for p in json.load(u.urlopen(r)) if p.get("state")=="open"))')
+          fi
+          if [ -z "${PRS// /}" ]; then
+            echo "▸ 仍然找不到关联 PR（fork PR 的 pull_requests 恒为空，属已知上游限制），跳过"
+            exit 0
+          fi
+          echo "▸ 待收尾 PR：$PRS"
+          # 不传 --sha：workflow_run.head_sha 在 pull_request 事件下指向 merge ref 还是
+          # 分支 head 存在争议，脚本改成校验「APPROVED 那条 review 钉在哪个 commit」，
+          # 语义更硬：审批过的就是当前 head 才合。
+          for n in $PRS; do
+            python3 scripts/merge-approved.py --pr "$n"
+          done
