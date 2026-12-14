@@ -1,0 +1,89 @@
+▸ base=main
+open-code-review v1.14.3 (f6379f71) linux/amd64
+built at: 2026-11-24T08:10:10Z
+https://github.com/alibaba/open-code-review
+▸ 判定脚本来自 origin/main
+▸ provider=deepseek model=deepseek-reasoner（key 由环境变量注入）
+▸ mode=review --from origin/main
+[ocr] 8 file(s) changed, reviewing 7 in /home/runner/work/quant-modules/quant-modules
+[ocr] Skipping tests/test_core.py — filtered by path/extension rules
+[ocr] Filtered 1 file(s) by include/exclude rules
+[ocr] estimated cost: ~7 file(s), est. 176K input + 37K output ≈ 213K total tokens (rough; agent tool-use inflates this — actual reported after run)
+[ocr] token budget: 5.0M (dispatch stops once exceeded)
+[ocr] Plan completed for group "core/analytics.py,migrations/0001_analytics.sql"
+[ocr]   ▶ file_read_diff path_array=[core/signal.py core/errors.py core/__init__.py]
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ file_read end_line=106 file_path=migrations/0001_analytics.sql start_line=75
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[*.py] search_text=write_audit(
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[*.py] search_text=AnalyticsStore(
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=tests/test_core.py start_line=120 end_line=340
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[*.py] use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[*.py] search_text=clock
+[ocr]   ✔ code_search (2ms)
+[ocr] Plan completed for group "core/__init__.py,core/context.py,core/errors.py,core/module.py,core/signal.py"
+[ocr]   ▶ file_read file_path=core/analytics.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=SqliteMarketReader\(
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=migrations/0001_analytics.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_core.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read_diff
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ code_search
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_find query_name=migrations
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=. use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=field_contract
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=docs
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=core/analytics.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[core/] search_text=from core|import core
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=ExitCode|QuantError
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=.py
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ code_search search_text=ExitCode use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_core.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=.py
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=tests/test_core.py
+[ocr]   ✔ file_read (2ms)
+[ocr] Round 2/2 added no new findings for group "core/analytics.py,migrations/0001_analytics.sql"; stopping early
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr] Results written to ocr-report.json
+────────────────────────────────────────────────────────
+status=complete  files_reviewed=7  comments=9
+severity: low=6, medium=3
+tokens=477686  elapsed=2m22s
+
+✓ 通过：7 个文件审过，critical,high 级别 0 条。
+  注意口径：这只说明「ocr 没报严重问题」，不等于代码合格——
+  官方承认其大 PR 召回低于通用 agent，是拿召回换精度。
+verdict=pass
+coverage=7
+blocked=0
+────────────────────────────────────────────────────────
+门禁结论：exit 0
