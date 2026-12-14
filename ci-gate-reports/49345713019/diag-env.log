@@ -1,0 +1,21 @@
+which=NONE
+--- ls -l  ---
+ls: cannot access '': No such file or directory
+--- readlink -f ---
+/home/runner/work/quant-modules/quant-modules
+--- head -3 target ---
+head: error reading '/home/runner/work/quant-modules/quant-modules': Is a directory
+--- ocr --version ---
+/home/runner/work/_temp/a04e5701-b55c-41e0-b9c3-fad69fc88cad.sh: line 17: ocr: command not found
+rc=127
+--- npm ls -g ---
+/opt/hostedtoolcache/node/22.23.5/x64/lib
+├── corepack@0.36.0
+└── npm@10.9.9
+
+--- pkg bin/ ---
+total 8
+-rwxrwxrwx+ 1 runner runner 4212 Dec 14 17:19 ocr.js
+--- pkg 下可执行 ---
+/opt/hostedtoolcache/node/22.23.5/x64/lib/node_modules/@alibaba-group/open-code-review/bin/ocr.js
+--- 平台二进制候选 ---

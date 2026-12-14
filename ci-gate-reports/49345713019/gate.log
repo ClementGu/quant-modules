@@ -1,1 +1,111 @@
-(no gate.log)
+▸ base=main
+open-code-review v1.14.3 (f6379f71) linux/amd64
+built at: 2026-11-24T08:10:10Z
+https://github.com/alibaba/open-code-review
+▸ 判定脚本来自 origin/main
+▸ provider=deepseek model=deepseek-reasoner（key 由环境变量注入）
+▸ mode=review --from origin/main
+[ocr] 8 file(s) changed, reviewing 7 in /home/runner/work/quant-modules/quant-modules
+[ocr] Skipping tests/test_core.py — filtered by path/extension rules
+[ocr] Filtered 1 file(s) by include/exclude rules
+[ocr] estimated cost: ~7 file(s), est. 168K input + 37K output ≈ 205K total tokens (rough; agent tool-use inflates this — actual reported after run)
+[ocr] token budget: 5.0M (dispatch stops once exceeded)
+[ocr] Plan completed for group "core/__init__.py,core/context.py,core/errors.py,core/module.py,core/signal.py"
+[ocr]   ▶ file_read_diff path_array=[core/analytics.py migrations/0001_analytics.sql]
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ code_search search_text=freq
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=SqliteMarketReader(
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=validate_signal
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_core.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read_diff path_array=[core/analytics.py migrations/0001_analytics.sql]
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_core.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=.md
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=.yaml
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=README.md
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr] Plan completed for group "core/analytics.py,migrations/0001_analytics.sql"
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/analytics.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0001_analytics.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search use_perl_regexp=true search_text=idx_sig_run_id|schema_history
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=test
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=tests/test_core.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/__init__.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=migrations
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ file_read file_path=core/module.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/module.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=tests
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=tests/test_core.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true search_text=详细设计|详设|v3.1
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_find query_name=.md
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=README.md
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/__init__.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=field_contract
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=sig_phase|phase
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr] Results written to ocr-report.json
+────────────────────────────────────────────────────────
+status=complete  files_reviewed=7  comments=16
+severity: high=1, low=4, medium=11
+tokens=653810  elapsed=4m54s
+
+✗ 存在 1 条 fail 级别发现（阈值 critical,high），门禁拦截：
+   [high/bug] core/context.py:98  `cross_section` accepts `as_of` but the query only filters `WHERE date=?`. If a caller requests a `date` later than `as_of`, future rows are silently returned, breaking the point-i
+verdict=blocked
+coverage=7
+blocked=1
+────────────────────────────────────────────────────────
+门禁结论：exit 1
