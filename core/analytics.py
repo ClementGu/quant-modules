@@ -5,7 +5,7 @@ import json
 import os
 import sqlite3
 
-from .errors import DataError
+from .errors import DataError, EnvError
 from .signal import validate_signal
 
 _MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "migrations")
@@ -41,9 +41,16 @@ class AnalyticsStore:
     def __init__(self, db_path: str, clock=None):
         self.db_path = db_path
         self._clock = clock if clock is not None else _system_clock
-        self._conn = sqlite3.connect(db_path)
-        self._conn.row_factory = sqlite3.Row
-        self.apply_migrations()
+        try:
+            self._conn = sqlite3.connect(db_path)
+        except sqlite3.Error as e:
+            raise EnvError(f"analytics.db 不可打开/锁定: {db_path}: {e}") from e
+        try:
+            self._conn.row_factory = sqlite3.Row
+            self.apply_migrations()
+        except Exception:
+            self._conn.close()
+            raise
 
     @property
     def conn(self):
@@ -55,7 +62,10 @@ class AnalyticsStore:
     # ---- 迁移 ----
 
     def apply_migrations(self):
-        files = sorted(f for f in os.listdir(_MIGRATIONS_DIR) if f.endswith(".sql"))
+        try:
+            files = sorted(f for f in os.listdir(_MIGRATIONS_DIR) if f.endswith(".sql"))
+        except OSError as e:
+            raise EnvError(f"migrations 目录不可读: {_MIGRATIONS_DIR}: {e}") from e
         for fname in files:
             path = os.path.join(_MIGRATIONS_DIR, fname)
             with open(path, encoding="utf-8") as f:
@@ -76,7 +86,9 @@ class AnalyticsStore:
                 "SELECT 1 FROM schema_history WHERE schema_hash = ?", (schema_hash,)
             ).fetchone()
             return row is not None
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc).lower():
+                raise
             return False
 
     # ---- 写方法（单事务，失败 rollback）----
@@ -108,17 +120,19 @@ class AnalyticsStore:
             )
             raise DataError(f"signal validation failed ({len(failures)}): {detail}")
         with self._conn:
-            for s in sigs:
-                self._conn.execute(
-                    "INSERT INTO sig (run_id, module_id, params_hash, market, code, date, "
-                    "direction, score, confidence, reason, ttl_days, tags_json, as_of, "
-                    "inputs_hash, trace_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            self._conn.executemany(
+                "INSERT INTO sig (run_id, module_id, params_hash, market, code, date, "
+                "direction, score, confidence, reason, ttl_days, tags_json, as_of, "
+                "inputs_hash, trace_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
                     (run_id, s.module_id, s.params_hash, s.market, s.code, s.date,
                      s.direction, s.score, s.confidence, s.reason, s.ttl_days,
                      json.dumps(s.tags),
                      s.as_of, s.inputs_hash,
-                     json.dumps(s.trace) if s.trace is not None else None),
-                )
+                     json.dumps(s.trace) if s.trace is not None else None)
+                    for s in sigs
+                ],
+            )
 
     def write_phase(self, run_id, date, phase, inputs_hash, thresholds_json):
         with self._conn:
@@ -154,11 +168,10 @@ class AnalyticsStore:
 
     def write_universe_pool(self, run_id, pool) -> None:
         with self._conn:
-            for market, code in pool:
-                self._conn.execute(
-                    "INSERT INTO universe_pool (run_id, market, code) VALUES (?, ?, ?)",
-                    (run_id, market, code),
-                )
+            self._conn.executemany(
+                "INSERT INTO universe_pool (run_id, market, code) VALUES (?, ?, ?)",
+                [(run_id, market, code) for market, code in pool],
+            )
 
     def write_audit(self, actor, action, target, detail_json):
         with self._conn:

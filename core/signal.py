@@ -56,7 +56,7 @@ def validate_signal(s: Signal) -> list[str]:
     """返回错误列表；空列表=通过。落库前调用，失败即拒收。
 
     逐项校验：market / code[:2] 前缀 / score / confidence / direction /
-    ttl_days / params_hash 非空 / as_of 合法。
+    ttl_days / params_hash 非空 / date / as_of 合法。
     """
     errors = []
 
@@ -84,6 +84,9 @@ def validate_signal(s: Signal) -> list[str]:
 
     if not isinstance(s.params_hash, str) or not s.params_hash:
         errors.append("params_hash must be a non-empty string")
+
+    if not _is_valid_date(s.date):
+        errors.append(f"date must be a valid YYYY-MM-DD date, got {s.date!r}")
 
     if s.as_of is not None and not _is_valid_date(s.as_of):
         errors.append(f"as_of must be a valid YYYY-MM-DD date, got {s.as_of!r}")

@@ -24,6 +24,30 @@ def _resolve_params(params_schema) -> dict:
     return params
 
 
+def _require_str_list(value, field, path) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise EnvError(f"module.yaml {field} 必须为字符串数组: {path}")
+    return list(value)
+
+
+def _require_int(value, field, path) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise EnvError(f"module.yaml {field} 必须为整数: {path}")
+    return value
+
+
+def _require_bool(value, field, path) -> bool:
+    if not isinstance(value, bool):
+        raise EnvError(f"module.yaml {field} 必须为 bool（true/false）: {path}")
+    return value
+
+
+def _require_dict(value, field, path) -> dict:
+    if not isinstance(value, dict):
+        raise EnvError(f"module.yaml {field} 必须为 dict: {path}")
+    return dict(value)
+
+
 @dataclass
 class ModuleConfig:
     id: str
@@ -53,7 +77,7 @@ class ModuleBase(ABC):
 
 
 def load_module_yaml(path) -> ModuleConfig:
-    """加载 module.yaml；缺字段 → EnvError(2)。"""
+    """加载 module.yaml；缺字段 / 字段类型非法 → EnvError(2)。"""
     try:
         import yaml
     except ImportError as e:
@@ -66,25 +90,33 @@ def load_module_yaml(path) -> ModuleConfig:
     except Exception as e:
         raise EnvError(f"module.yaml 解析失败: {e}") from e
 
+    if not isinstance(data, dict):
+        raise EnvError(f"module.yaml 顶层必须为 dict: {path}")
+
     missing = [k for k in _REQUIRED_FIELDS if k not in data]
     if missing:
         raise EnvError(f"module.yaml 缺字段: {', '.join(missing)}")
 
-    cfg = ModuleConfig(
-        id=data["id"],
-        name=data["name"],
-        category=data["category"],
-        version=data["version"],
-        entry=data["entry"],
-        inputs=list(data["inputs"]),
-        outputs=list(data["outputs"]),
-        warmup_days=int(data["warmup_days"]),
-        cost_ms_budget=int(data["cost_ms_budget"]),
-        params_schema=dict(data["params_schema"] or {}),
-        score_calibration=data["score_calibration"],
-        degradable=bool(data["degradable"]),
-        min_freq=data["min_freq"],
-        on_below_min=data["on_below_min"],
-    )
+    try:
+        cfg = ModuleConfig(
+            id=data["id"],
+            name=data["name"],
+            category=data["category"],
+            version=data["version"],
+            entry=data["entry"],
+            inputs=_require_str_list(data["inputs"], "inputs", path),
+            outputs=_require_str_list(data["outputs"], "outputs", path),
+            warmup_days=_require_int(data["warmup_days"], "warmup_days", path),
+            cost_ms_budget=_require_int(data["cost_ms_budget"], "cost_ms_budget", path),
+            params_schema=_require_dict(data["params_schema"], "params_schema", path),
+            score_calibration=data["score_calibration"],
+            degradable=_require_bool(data["degradable"], "degradable", path),
+            min_freq=data["min_freq"],
+            on_below_min=data["on_below_min"],
+        )
+    except EnvError:
+        raise
+    except Exception as e:
+        raise EnvError(f"module.yaml 字段类型非法: {path}: {e}") from e
     cfg.params = _resolve_params(cfg.params_schema)
     return cfg
