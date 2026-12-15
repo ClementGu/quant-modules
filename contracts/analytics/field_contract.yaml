@@ -1,0 +1,20 @@
+version: 1
+tables:
+  sig:
+    pk: [run_id, module_id, params_hash, market, code, date]
+    fields:
+      run_id:      {type: TEXT, nullable: false, source: write_signals}  # 落库参数，非 Signal 字段
+      module_id:   {type: TEXT, nullable: false}
+      params_hash: {type: TEXT, nullable: false}
+      market:      {type: TEXT, nullable: false}
+      code:        {type: TEXT, nullable: false}
+      date:        {type: TEXT, nullable: false}
+      direction:   {type: TEXT, nullable: false, enum: [long, short, observe]}
+      score:       {type: REAL, nullable: false, range: [0, 1]}
+      confidence:  {type: REAL, nullable: false, range: [0, 1]}
+      reason:      {type: TEXT, nullable: false}
+      ttl_days:    {type: INTEGER, nullable: false, min: 1}
+      tags_json:   {type: TEXT, nullable: false}        # Signal.tags 序列化
+      as_of:       {type: TEXT, nullable: true}
+      inputs_hash: {type: TEXT, nullable: true}
+      trace_json:  {type: TEXT, nullable: true}          # Signal.trace 序列化

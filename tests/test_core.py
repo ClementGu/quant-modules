@@ -3,6 +3,8 @@
 可 `python3 -m pytest tests/test_core.py` 或 `python3 tests/test_core.py` 直接跑。
 """
 
+import hashlib
+import json
 import os
 import sqlite3
 import sys
@@ -18,10 +20,13 @@ from core import (
     QuantError,
     Signal,
     SqliteMarketReader,
+    canonical_json,
     compute_run_params_hash,
     load_module_yaml,
+    module_params_hash,
     validate_signal,
 )
+from core.errors import _wrap_sqlite
 
 TABLES = [
     "sig_run", "sig", "sig_phase", "module_run", "sig_combo",
@@ -363,6 +368,289 @@ def test_load_module_yaml_type_errors():
             assert False, "inputs 字符串应报 EnvError"
         except EnvError as e:
             assert e.code == ExitCode.ENV
+
+
+# ===================== v3.2.2 增补（§3.2/§3.3/§3.4/§3.6/§8.x） =====================
+
+def test_module_params_hash_canonical_json():
+    # §3.2（C-v3.2-8）：module_params_hash = sha256(canonical_json(params))，与 run_params_hash 同一序列化器
+    params = {"ma": [5, 10], "vol_ratio_min": 1.0}
+    expected = hashlib.sha256(
+        json.dumps(params, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    assert module_params_hash(params) == expected
+    assert module_params_hash({"b": 1, "a": [1, 2]}) == module_params_hash({"a": [1, 2], "b": 1})
+
+
+def test_validate_signal_non_hashable_no_typeerror():
+    # §3.2 低危：非 hashable market/direction 不抛 TypeError，按校验失败处理
+    from dataclasses import replace
+    for bad in (replace(_make_signal(), market=["sh"]), replace(_make_signal(), direction=["long"])):
+        errs = validate_signal(bad)
+        assert errs, "非 hashable 输入应返回校验错误而非抛 TypeError"
+
+
+def test_resolve_params_deepcopy_no_alias():
+    # §3.4 低危：默认值 deepcopy，跨实例不别名泄漏
+    with tempfile.TemporaryDirectory() as tmp:
+        p = _write_module_yaml(tmp)
+        cfg1 = load_module_yaml(p)
+        cfg2 = load_module_yaml(p)
+        cfg1.params["ma"].append(999)
+        assert 999 not in cfg2.params["ma"]
+
+
+def test_sqlite_mapping_five_types():
+    # §3.6：五类 sqlite 异常统一映射（不裸抛 sqlite3.*）
+    def _raise(exc):
+        raise exc
+
+    wrapped = _wrap_sqlite(_raise)
+
+    def _case(exc, want_code, want_reason):
+        try:
+            wrapped(exc)
+            assert False, f"{exc!r} 应被映射"
+        except QuantError as e:
+            assert e.code == want_code, f"{exc!r} -> code {e.code}"
+            assert want_reason in str(e), f"{exc!r} -> {str(e)}"
+
+    _case(sqlite3.OperationalError("no such table: daily_kline"), ExitCode.ENV, "schema_missing")
+    _case(sqlite3.OperationalError("no such column: foo"), ExitCode.ENV, "schema_missing")
+    _case(sqlite3.DatabaseError("file is not a database"), ExitCode.ENV, "db_unreadable")
+    _case(sqlite3.DatabaseError("malformed database schema"), ExitCode.ENV, "db_unreadable")
+    _case(sqlite3.OperationalError("database is locked"), ExitCode.ENV, "db_busy")
+    _case(sqlite3.OperationalError("disk I/O error"), ExitCode.ENV, "db_busy")
+    _case(sqlite3.IntegrityError("UNIQUE constraint failed: x"), ExitCode.DATA, "integrity_violation")
+    _case(sqlite3.Error("some other db error"), ExitCode.DATA, "db_error")
+
+
+def test_as_of_none_caps_to_data_as_of():
+    # §3.3（C-v3.2-6）：as_of=None 在 bars/cross_section/trading_days/universe_attributes 四方法全部按 data_as_of 封顶
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "market.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(
+            "CREATE TABLE daily_kline (market TEXT, code TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL, amount_cents INTEGER);"
+            "CREATE TABLE trade_calendar (date TEXT);"
+            "CREATE TABLE meta_symbol (market TEXT, code TEXT, name TEXT, board TEXT, is_st INTEGER, list_date TEXT);"
+            "CREATE TABLE symbol_registry (market TEXT, code TEXT, status TEXT, kind TEXT, first_seen TEXT, last_seen TEXT);"
+        )
+        conn.executemany("INSERT INTO daily_kline VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+            ("sh", "600000", "2026-12-09", 1, 2, 0.5, 1.5, 100, 10000),
+            ("sh", "600000", "2026-12-10", 1, 2, 0.5, 1.5, 100, 10000),
+        ])
+        conn.executemany("INSERT INTO trade_calendar VALUES (?)", [
+            ("2026-12-09",), ("2026-12-10",), ("2026-12-11",),
+        ])
+        conn.execute("INSERT INTO meta_symbol VALUES ('sh','600000','x','main',0,'2026-01-05')")
+        conn.execute("INSERT INTO symbol_registry VALUES ('sh','600000','listed','stock','2026-01-05','2026-12-10')")
+        conn.commit()
+        conn.close()
+
+        reader = SqliteMarketReader(db)
+        try:
+            assert reader.data_as_of == "2026-12-10"
+            # trade_calendar 最大日 12-11 > data_as_of 12-10：trading_days as_of=None 必须封顶到 12-10
+            assert reader.trading_days("2026-12-09", "2026-12-11", as_of=None) == ["2026-12-09", "2026-12-10"]
+            assert reader.trading_days("2026-12-09", "2026-12-11", as_of="2026-12-10") == ["2026-12-09", "2026-12-10"]
+            assert reader.bars("sh", "600000", "2026-12-09", "2026-12-11", as_of=None) == reader.bars("sh", "600000", "2026-12-09", "2026-12-11", as_of="2026-12-10")
+            assert reader.cross_section("2026-12-10", ["market", "code", "date"], as_of=None) == reader.cross_section("2026-12-10", ["market", "code", "date"], as_of="2026-12-10")
+            a_none = reader.universe_attributes(as_of=None)
+            a_das = reader.universe_attributes(as_of="2026-12-10")
+            assert a_none == a_das
+            assert a_none[0].as_of == "2026-12-10"
+        finally:
+            reader.close()
+
+
+def test_run_params_hash_exact_formula():
+    # §8.x-7 / §3.5 O1：run_params_hash 与 sha256(canonical_json(...)) 算式一致
+    h = compute_run_params_hash({"trend": "h1"}, "ch", "2026-12-10", "lh", "v1")
+    payload = {
+        "modules": {"trend": "h1"},
+        "combo_hash": "ch",
+        "data_as_of": "2026-12-10",
+        "limit_rules_hash": "lh",
+        "code_version": "v1",
+    }
+    assert h == hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+
+
+def test_field_contract_consistency():
+    # §8.x-2：field_contract 的 sig 字段与 Signal dataclass / DDL 三者一致；weak 列已无
+    import yaml
+    import core.analytics as analytics
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "contracts", "analytics", "field_contract.yaml"), encoding="utf-8") as f:
+        contract = yaml.safe_load(f)
+
+    fields = set(contract["tables"]["sig"]["fields"])
+    signal_fields = set(Signal.__dataclass_fields__)
+    expected = (signal_fields - {"tags", "trace"}) | {"tags_json", "trace_json", "run_id"}
+    assert fields == expected, f"field_contract 与 Signal 不一致: {fields ^ expected}"
+    assert "weak" not in fields
+
+    with open(os.path.join(analytics._MIGRATIONS_DIR, "0001_analytics.sql"), encoding="utf-8") as f:
+        m1 = f.read()
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(m1)
+    ddl_cols = {row[1] for row in conn.execute("PRAGMA table_info(sig)")}
+    conn.close()
+    assert ddl_cols == fields, f"DDL 与 field_contract 不一致: {ddl_cols ^ fields}"
+
+
+def test_universe_pool_traceable_by_run_id():
+    # §8.x-4：universe_pool 能按 run_id 追溯该 run 具体 pool 明细
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"))
+        try:
+            st.write_universe_pool("r1", [("sh", "600000"), ("sz", "000001")])
+            st.write_universe_pool("r2", [("sh", "600000")])
+            got = [tuple(r) for r in st.conn.execute(
+                "SELECT market, code FROM universe_pool WHERE run_id='r1' ORDER BY market, code")]
+            assert got == [("sh", "600000"), ("sz", "000001")]
+        finally:
+            st.close()
+
+
+def test_sig_combo_direction_check():
+    # §8.x-6：sig_combo 写入非法 direction 被 CHECK 拒绝（→ DataError integrity_violation）
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"))
+        try:
+            try:
+                st.write_combo("r1", "c1", "sh", "600000", "2026-12-10", "hold", 0.5, 0.5, "[]")
+                assert False, "非法 direction 应被 CHECK 拒绝"
+            except DataError as e:
+                assert "integrity_violation" in str(e)
+            assert st.conn.execute("SELECT COUNT(*) FROM sig_combo").fetchone()[0] == 0
+        finally:
+            st.close()
+
+
+def test_write_run_degraded_json_validation():
+    # §8.x-7（C-v3.2-10）：write_run 写侧强校验；'NOT-JSON'/'{}'/'[1,2]' → DataError，0 行落地
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"))
+        try:
+            for bad in ("NOT-JSON", "{}", "[1,2]"):
+                try:
+                    st.write_run("r_bad", "v1", "ph", "ch", "uh", "lh", "2026-12-10", "cf", "ok", bad, "s", "f")
+                    assert False, f"degraded_reasons_json={bad!r} 应被拒"
+                except DataError as e:
+                    assert "degraded_json_invalid" in str(e)
+            assert st.conn.execute("SELECT COUNT(*) FROM sig_run").fetchone()[0] == 0
+            st.write_run("r_ok", "v1", "ph", "ch", "uh", "lh", "2026-12-10", "cf", "ok", "[]", "s", "f")
+            st.write_run("r_ok2", "v1", "ph", "ch", "uh", "lh", "2026-12-10", "cf", "degraded", '["calendar_missing"]', "s", "f")
+            assert st.conn.execute("SELECT COUNT(*) FROM sig_run").fetchone()[0] == 2
+        finally:
+            st.close()
+
+
+def test_audit_log_same_timestamp_no_collision():
+    # §8.x-8（C-v3.2-1）：固定时钟 + 同 ts/actor/action 两次 write_audit 都成功且 id 递增
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"), clock=lambda: "2026-12-10T00:00:00+00:00")
+        try:
+            id1 = st.write_audit("alice", "act", "target", '{"k":"v"}')
+            id2 = st.write_audit("alice", "act", "target", '{"k":"v"}')
+            assert isinstance(id1, int) and isinstance(id2, int)
+            assert id2 > id1
+            assert st.conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 2
+            cols = st.conn.execute("PRAGMA table_info(audit_log)").fetchall()
+            assert cols[0]["name"] == "id" and cols[0]["pk"] == 1
+        finally:
+            st.close()
+
+
+def test_migration_0002_rebuild_audit_log():
+    # §8.x-9：0002 迁移前后行数守恒、首列 id pk=1、索引存在、seq 增到 2 且只增一次
+    import core.analytics as analytics
+
+    with open(os.path.join(analytics._MIGRATIONS_DIR, "0001_analytics.sql"), encoding="utf-8") as f:
+        m1 = f.read()
+    with open(os.path.join(analytics._MIGRATIONS_DIR, "0002_audit_log_pk.sql"), encoding="utf-8") as f:
+        _m2 = f.read()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "analytics.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(m1)  # 模拟 PR#1 已落 0001
+        conn.executemany(
+            "INSERT INTO audit_log (ts, actor, action, target, detail_json) VALUES (?, ?, ?, ?, ?)",
+            [("t1", "a", "x", None, None), ("t2", "b", "y", "tgt", '{"k":1}'), ("t3", "a", "x", None, None)],
+        )
+        conn.execute(
+            "INSERT INTO schema_history (schema_hash, ts) VALUES (?, ?)",
+            (hashlib.sha256(m1.encode("utf-8")).hexdigest(), "2026-12-10T00:00:00+00:00"),
+        )
+        conn.commit()
+        conn.close()
+
+        st = AnalyticsStore(db)  # runner 只应用 0002
+        try:
+            assert st.conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 3
+            cols = st.conn.execute("PRAGMA table_info(audit_log)").fetchall()
+            assert cols[0]["name"] == "id" and cols[0]["pk"] == 1
+            assert "INT" in cols[0]["type"].upper()
+            idx = {r["name"] for r in st.conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+            assert "idx_audit_log_ts_actor_action" in idx
+            seqs = [r["seq"] for r in st.conn.execute("SELECT seq FROM schema_history ORDER BY seq")]
+            assert seqs == [1, 2]
+            assert seqs.count(2) == 1
+        finally:
+            st.close()
+
+
+def test_migration_bypass_detection():
+    # §8.x-10（C-v3.2.1）：绕过 runner 直接 executescript(0002) 后经 runner → migration_state_inconsistent
+    import core.analytics as analytics
+
+    with open(os.path.join(analytics._MIGRATIONS_DIR, "0001_analytics.sql"), encoding="utf-8") as f:
+        m1 = f.read()
+    with open(os.path.join(analytics._MIGRATIONS_DIR, "0002_audit_log_pk.sql"), encoding="utf-8") as f:
+        m2 = f.read()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "analytics.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(m1)
+        conn.executescript(m2)  # 绕过 runner，未写 schema_history
+        conn.commit()
+        conn.close()
+        try:
+            AnalyticsStore(db)
+            assert False, "绕过 runner 重跑应被检测"
+        except EnvError as e:
+            assert e.code == ExitCode.ENV
+            assert "migration_state_inconsistent" in str(e)
+
+
+
+def test_data_as_of_unavailable_empty_daily_kline():
+    # 缺陷1：daily_kline 空 → data_as_of 抛 EnvError(2) data_as_of_unavailable（非 None/TypeError）
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "market.db")
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "CREATE TABLE daily_kline (market TEXT, code TEXT, date TEXT, open REAL, "
+            "high REAL, low REAL, close REAL, volume REAL, amount_cents INTEGER)"
+        )
+        conn.commit()
+        conn.close()
+        reader = SqliteMarketReader(db)
+        try:
+            try:
+                reader.data_as_of
+                assert False, "空 daily_kline 应抛 EnvError(2)"
+            except EnvError as e:
+                assert e.code == ExitCode.ENV
+                assert "data_as_of_unavailable" in str(e)
+        finally:
+            reader.close()
+
 
 
 def main():

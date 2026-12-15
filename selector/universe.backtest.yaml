@@ -1,0 +1,8 @@
+name: cn_main_gem_backtest
+version: 1
+boards: [main, gem]
+exclude_st: false        # 历史 is_st 无时点，回溯不筛 ST，标 st_history_unavailable
+listed_days_min: 60
+exclude_suspended: true
+kinds: [stock]
+min_amount_cents: null

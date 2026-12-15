@@ -1,11 +1,12 @@
-"""只读市场数据接口 + 运行上下文（详设 v3.1 §3.3 / 协议 v2.3 §4）。"""
+"""只读市场数据接口 + 运行上下文（详设 v3.2.2 §3.3 / 协议 v2.5 §4）。"""
 
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from .errors import DataError, EnvError
+from .errors import DataError, EnvError, _wrap_sqlite
+from .signal import is_valid_date
 
 
 @dataclass(frozen=True)
@@ -42,9 +43,11 @@ class SymbolAttr:
     kind: str | None
     first_seen: str | None
     last_seen: str | None
+    as_of: str          # v3.2：该行属性的实际时点 = data_as_of（快照时点，非查询时点）
+    pit: str            # v3.2：'derived' | 'snapshot'
 
 
-ATTR_SCHEMA_VERSION = "1"   # universe_attributes 返回结构版本（进 rules_hash）
+ATTR_SCHEMA_VERSION = "2"   # v3.2：SymbolAttr 增 as_of/pit → 结构版本 "1"→"2"（进 rules_hash）
 
 # daily_kline 可用列（cross_section 字段白名单）
 _DAILY_COLS = ("market", "code", "date", "open", "high", "low", "close", "volume", "amount_cents")
@@ -52,9 +55,19 @@ _DAILY_COLS = ("market", "code", "date", "open", "high", "low", "close", "volume
 _SUPPORTED_FREQS = {"1d"}
 
 
+def system_now() -> str:
+    """唯一时钟入口（G2/C-v3.2-9）。返回 UTC ISO8601 字符串。
+
+    全仓只有本函数允许调用 datetime.now()；其余时钟一律来自 Ctx.clock（调度器注入）。
+    """
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
 class MarketReader(Protocol):
     """模块唯一数据入口，只读。"""
 
+    data_as_of: str            # MAX(daily_kline.date)，全仓唯一来源（C-v3.2-6）
     def bars(self, market, code, start, end, freq="1d", as_of=None) -> list[Bar]: ...
     def cross_section(self, date, fields, freq="1d", as_of=None) -> list[dict]: ...
     def trading_days(self, start, end, as_of=None) -> list[str]: ...
@@ -78,6 +91,7 @@ class SqliteMarketReader:
         except Exception:
             self._conn.close()
             raise
+        self._data_as_of = None   # 懒加载：首次访问 data_as_of 时算一次并缓存
 
     @property
     def conn(self):
@@ -89,24 +103,40 @@ class SqliteMarketReader:
     def close(self):
         self._conn.close()
 
+    @_wrap_sqlite
+    def _load_data_as_of(self) -> str:
+        val = self._conn.execute("SELECT MAX(date) FROM daily_kline").fetchone()[0]
+        if val is None:
+            raise EnvError("data_as_of_unavailable: daily_kline 无数据")
+        return val
+
+    @property
+    def data_as_of(self) -> str:
+        """MAX(daily_kline.date)，全仓唯一来源；首次访问算一次并缓存。"""
+        if self._data_as_of is None:
+            self._data_as_of = self._load_data_as_of()
+        return self._data_as_of
+
     def _check_freq(self, freq: str) -> None:
         if freq not in _SUPPORTED_FREQS:
             raise DataError(
                 f"不支持的频率 {freq!r}（仅支持 {sorted(_SUPPORTED_FREQS)}，market.db 只有 daily_kline）"
             )
 
+    def _cap(self, as_of) -> str:
+        """as_of=None 一律按 data_as_of 封顶（C-v3.2-6），不存在「不截断」分支。"""
+        return as_of if as_of is not None else self.data_as_of
+
+    @_wrap_sqlite
     def bars(self, market, code, start, end, freq="1d", as_of=None) -> list[Bar]:
         self._check_freq(freq)
+        cap = self._cap(as_of)
         sql = (
             "SELECT market, code, date, open, high, low, close, volume, amount_cents "
-            "FROM daily_kline WHERE market=? AND code=? AND date>=? AND date<=?"
+            "FROM daily_kline WHERE market=? AND code=? AND date>=? AND date<=? AND date<=? "
+            "ORDER BY date"
         )
-        params = [market, code, start, end]
-        if as_of is not None:
-            sql += " AND date<=?"
-            params.append(as_of)
-        sql += " ORDER BY date"
-        rows = self._conn.execute(sql, params).fetchall()
+        rows = self._conn.execute(sql, (market, code, start, end, cap)).fetchall()
         return [
             Bar(market=r["market"], code=r["code"], date=r["date"], open=r["open"],
                 high=r["high"], low=r["low"], close=r["close"], volume=r["volume"],
@@ -114,6 +144,7 @@ class SqliteMarketReader:
             for r in rows
         ]
 
+    @_wrap_sqlite
     def cross_section(self, date, fields, freq="1d", as_of=None) -> list[dict]:
         self._check_freq(freq)
         unknown = [f for f in fields if f not in _DAILY_COLS]
@@ -124,22 +155,17 @@ class SqliteMarketReader:
         cols = [f for f in _DAILY_COLS if f in fields]
         if not cols:
             cols = ["market", "code", "date"]
-        sql = f"SELECT {', '.join(cols)} FROM daily_kline WHERE date=?"
-        params = [date]
-        if as_of is not None:
-            sql += " AND date<=?"
-            params.append(as_of)
-        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+        cap = self._cap(as_of)
+        sql = f"SELECT {', '.join(cols)} FROM daily_kline WHERE date=? AND date<=?"
+        return [dict(r) for r in self._conn.execute(sql, (date, cap)).fetchall()]
 
+    @_wrap_sqlite
     def trading_days(self, start, end, as_of=None) -> list[str]:
-        sql = "SELECT date FROM trade_calendar WHERE date>=? AND date<=?"
-        params = [start, end]
-        if as_of is not None:
-            sql += " AND date<=?"
-            params.append(as_of)
-        sql += " ORDER BY date"
-        return [r["date"] for r in self._conn.execute(sql, params).fetchall()]
+        cap = self._cap(as_of)
+        sql = "SELECT date FROM trade_calendar WHERE date>=? AND date<=? AND date<=? ORDER BY date"
+        return [r["date"] for r in self._conn.execute(sql, (start, end, cap)).fetchall()]
 
+    @_wrap_sqlite
     def meta(self, market, code) -> Meta | None:
         row = self._conn.execute(
             "SELECT market, code, name, board, is_st, list_date "
@@ -151,9 +177,16 @@ class SqliteMarketReader:
         return Meta(market=row["market"], code=row["code"], name=row["name"],
                     board=row["board"], is_st=row["is_st"], list_date=row["list_date"])
 
+    @_wrap_sqlite
     def universe_attributes(self, as_of=None) -> list[SymbolAttr]:
-        # PIT 由 selector 处理（详设 §4.3）：is_st 快照的历史 as_of 判定在 apply_selector；
-        # 此处按 §3.3 从 meta_symbol 起 LEFT JOIN symbol_registry，不做 first_seen/last_seen 过滤。
+        # §3.3 C-v3.2-4：as_of 只做合法性校验（格式错→DataError；未来→EnvError as_of_in_future），
+        # 不做行过滤；每行回填 as_of=data_as_of 与 pit。reader 不做 PIT 判定（判定在 selector）。
+        data_as_of = self.data_as_of
+        if as_of is not None:
+            if not is_valid_date(as_of):
+                raise DataError(f"as_of 必须为合法 YYYY-MM-DD 日期，got {as_of!r}")
+            if as_of > data_as_of:
+                raise EnvError(f"as_of_in_future: as_of={as_of!r} > data_as_of={data_as_of!r}")
         sql = (
             "SELECT m.market, m.code, m.board, m.is_st, m.list_date, "
             "r.status, r.kind, r.first_seen, r.last_seen "
@@ -164,9 +197,20 @@ class SqliteMarketReader:
         return [
             SymbolAttr(market=r["market"], code=r["code"], board=r["board"],
                        is_st=r["is_st"], list_date=r["list_date"], status=r["status"],
-                       kind=r["kind"], first_seen=r["first_seen"], last_seen=r["last_seen"])
+                       kind=r["kind"], first_seen=r["first_seen"], last_seen=r["last_seen"],
+                       as_of=data_as_of, pit=_row_pit())
             for r in rows
         ]
+
+
+def _row_pit() -> str:
+    """行级 pit 标注（§3.3 pit 赋值表）。
+
+    board/list_date/kind → derived；is_st/status/first_seen/last_seen → snapshot。
+    行内恒含 snapshot 属性（is_st/status 等无时点列），故行级保守标 'snapshot'；
+    'derived' 保留给数据层提供属性时点表（§13）后的未来语义。逐属性可用性以 §4.3 PIT 表为准。
+    """
+    return "snapshot"
 
 
 @dataclass
