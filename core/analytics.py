@@ -97,12 +97,11 @@ class AnalyticsStore:
             ).fetchone()
             return row is not None
         except sqlite3.OperationalError as exc:
-            msg = str(exc).lower()
-            if "no such table" in msg:
+            # 仅 no such table 视为「迁移尚未应用」返回 False；其余 re-raise，
+            # 交由调用方 apply_migrations 的 @_wrap_sqlite 按 §3.6 映射（no such column→schema_missing 等）
+            if "no such table" in str(exc).lower():
                 return False
-            if "locked" in msg or "disk i/o error" in msg:
-                raise EnvError(f"db_busy: {exc}") from exc
-            raise DataError(f"db_error: {exc}") from exc
+            raise exc
 
     # ---- 写方法（单事务，失败 rollback）----
 

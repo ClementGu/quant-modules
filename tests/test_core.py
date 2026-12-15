@@ -328,8 +328,8 @@ def test_migration_applied_missing_table_and_reraises():
             try:
                 st._migration_applied("x")
                 assert False, "非缺表错误应重新抛出"
-            except QuantError:
-                pass   # §3.6（C-v3.2-7）：非缺表 sqlite 错误映射为 QuantError，不再裸抛 sqlite3.OperationalError
+            except sqlite3.OperationalError:
+                pass   # 直接调用时 re-raise 原异常；经 apply_migrations 的 @_wrap_sqlite 才映射为 QuantError
         finally:
             st.close()
 

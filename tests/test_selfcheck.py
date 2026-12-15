@@ -175,6 +175,15 @@ def test_selfcheck_module_missing_yaml():
         assert "module.yaml" in out
 
 
+def test_selfcheck_syntax_error_blocked():
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        _append(os.path.join(tmp, "core", "signal.py"), "def broken(:")
+        code, out, _ = _run(tmp)
+        assert code == 1
+        assert "语法错误" in out
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

@@ -588,6 +588,36 @@ rules:
             pass
 
 
+def test_sentiment_thresholds_consistency():
+    import copy
+    from modules.sentiment.impl import Module
+    cfg = load_module_yaml(os.path.join(ROOT, "modules", "sentiment", "module.yaml"))
+    assert int(cfg.params["smooth"]) == int(cfg.params["thresholds"]["smooth"])
+    assert int(cfg.params["pct_window"]) == int(cfg.params["thresholds"]["pct_window"])
+    Module(cfg)  # 默认一致，不抛
+    cfg2 = copy.deepcopy(cfg)
+    cfg2.params["smooth"] = 5
+    try:
+        Module(cfg2)
+        assert False, "顶层 smooth 与 thresholds.smooth 不一致应 EnvError config_mismatch"
+    except EnvError as e:
+        assert "config_mismatch" in str(e)
+
+
+def test_dip_invalid_pullback_band():
+    import copy
+    from core import DataError
+    from modules.dip.impl import Module
+    cfg = load_module_yaml(os.path.join(ROOT, "modules", "dip", "module.yaml"))
+    cfg2 = copy.deepcopy(cfg)
+    cfg2.params["pullback_band"] = [0.06, 0.06]  # 两端相等 → band_half 0
+    try:
+        Module(cfg2)
+        assert False, "pullback_band 两端相等应 DataError invalid_param"
+    except DataError as e:
+        assert "invalid_param" in str(e)
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

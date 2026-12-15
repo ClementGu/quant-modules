@@ -151,6 +151,40 @@ def apply_output(stream, output_cfg) -> list[Signal]:
     return kept
 
 
+def _merge_tickets(stream) -> list[Signal]:
+    """C-v3.2.9：按 (market,code,date) 归并唯一（同 intersect 合票规则）。
+
+    direction 冲突→observe、score/confidence=max、module_id=+join(sorted unique)、
+    trace 合并、ttl_days=max。避免 union/multi-node 同票多信号撞 sig_combo PK。
+    """
+    groups = defaultdict(list)
+    for s in stream:
+        groups[(s.market, s.code, s.date)].append(s)
+    out = []
+    for key, items in groups.items():
+        if len(items) == 1:
+            out.append(items[0])
+            continue
+        module_ids = "+".join(sorted({s.module_id for s in items}))
+        merged_trace = []
+        for s in items:
+            if s.trace:
+                merged_trace.extend(s.trace)
+        out.append(Signal(
+            market=key[0], code=key[1], date=key[2],
+            direction=_resolve_direction([s.direction for s in items]),
+            score=max(s.score for s in items),
+            confidence=max(s.confidence for s in items),
+            reason=f"combo_merge:{module_ids}",
+            module_id=module_ids,
+            params_hash="combo",
+            ttl_days=max(s.ttl_days for s in items),
+            tags=[],
+            trace=merged_trace,
+        ))
+    return out
+
+
 def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list[Signal]:
     """执行一条 combo：nodes 有序执行 → flatten → gate（若有）→ output。
 
@@ -163,30 +197,45 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
     if gate_cfg:
         if not isinstance(gate_cfg, dict) or gate_cfg.get("from") != "sentiment.phase":
             raise DataError(f"invalid_combo_config: gate.from 必须为 sentiment.phase，got {gate_cfg!r}")
+        allow = gate_cfg.get("allow")
+        if not isinstance(allow, list) or not all(isinstance(x, str) for x in allow):
+            raise DataError(f"invalid_combo_config: gate.allow 必须为字符串数组，got {allow!r}")
 
     # C-v3.2.8-8：nodes 有序但节点间默认独立（仅 series 显式串联），多 node 输出并集 flatten 汇入 output
     node_streams = []
     for node in nodes:
         op = node.get("op")
         if op == "parallel":
-            d = parallel({m: module_signals.get(m, []) for m in node["of"]})
+            for m in node["of"]:
+                if m not in module_signals:
+                    raise DataError(f"unknown_module: {m}")
+            d = parallel({m: module_signals[m] for m in node["of"]})
             node_streams.append([s for v in d.values() for s in v])
         elif op == "union":
-            node_streams.append(union(*[module_signals.get(m, []) for m in node["of"]]))
+            for m in node["of"]:
+                if m not in module_signals:
+                    raise DataError(f"unknown_module: {m}")
+            node_streams.append(union(*[module_signals[m] for m in node["of"]]))
         elif op == "intersect":
-            node_streams.append(intersect(*[module_signals.get(m, []) for m in node["of"]]))
+            for m in node["of"]:
+                if m not in module_signals:
+                    raise DataError(f"unknown_module: {m}")
+            node_streams.append(intersect(*[module_signals[m] for m in node["of"]]))
         elif op == "weighted":
             of = node["of"]
             if not isinstance(of, dict):
                 raise DataError(f"invalid_combo_config: weighted 的 of 必须为 mapping，got {of!r}")
-            node_streams.append(weighted({m: module_signals.get(m, []) for m in of}, of))
+            for m in of:
+                if m not in module_signals:
+                    raise DataError(f"unknown_module: {m}")
+            node_streams.append(weighted({m: module_signals[m] for m in of}, of))
         elif op == "series":
             if runners is None or ctx is None:
                 raise DataError("series 算子需要 runners 与 ctx")
             steps = []
             for m in node["steps"]:
                 if m not in runners:
-                    raise DataError(f"series 引用了未知模块 {m}")
+                    raise DataError(f"unknown_module: {m}")
                 steps.append(runners[m])
             node_streams.append(series(steps, ctx))
         else:
@@ -196,5 +245,8 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
 
     if gate_cfg:
         stream = gate(phase, gate_cfg.get("allow", []), stream)
+
+    # C-v3.2.9：output 前按 (market,code,date) 归并唯一，避免 sig_combo PK 冲突
+    stream = _merge_tickets(stream)
 
     return apply_output(stream, combo.get("output") or {})

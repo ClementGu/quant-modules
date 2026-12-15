@@ -3,6 +3,7 @@
 import hashlib
 
 from core.context import Ctx
+from core.errors import DataError
 from core.module import ModuleBase, ModuleConfig
 from core.signal import Signal, canonical_json, module_params_hash
 
@@ -23,6 +24,8 @@ class Module(ModuleBase):
         super().__init__(config)
         self.rise_min = float(config.params["rise_min"])
         self.band_lo, self.band_hi = [float(x) for x in config.params["pullback_band"]]
+        if self.band_lo >= self.band_hi:
+            raise DataError(f"invalid_param: pullback_band 须 band_lo < band_hi，got {config.params['pullback_band']}")
         self.vol_ratio_max = float(config.params["vol_ratio_max"])
         self.ma_ref = int(config.params["ma_ref"])
         self.band_mid = (self.band_lo + self.band_hi) / 2.0

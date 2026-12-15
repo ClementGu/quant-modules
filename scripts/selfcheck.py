@@ -116,7 +116,8 @@ def check_clocks(files, missing, violations):
         src = _read(f)
         try:
             tree = ast.parse(src)
-        except SyntaxError:
+        except SyntaxError as e:
+            violations.append(f"{_relpath(f)}: 语法错误 {e}")
             continue
         mp = _module_path(f)
         for fq in _clock_fq_names(tree, mp):
@@ -140,7 +141,8 @@ def check_bare_sqlite(files, missing, violations):
             violations.append(f"{_relpath(f)}: raise sqlite3.* 裸抛")
         try:
             tree = ast.parse(src)
-        except SyntaxError:
+        except SyntaxError as e:
+            violations.append(f"{_relpath(f)}: 语法错误 {e}")
             continue
         rel = _relpath(f)
 
@@ -193,7 +195,10 @@ def check_random(files, missing, violations):
 
 
 def check_module_yaml(files, missing, violations):
-    from core.module import load_module_yaml
+    try:
+        from core.module import load_module_yaml
+    except SyntaxError:
+        return  # 语法错误已由 check_clocks 上报
     base = os.path.join(REPO_ROOT, "modules")
     for d in sorted(os.listdir(base)):
         dpath = os.path.join(base, d)
@@ -213,8 +218,11 @@ def check_module_yaml(files, missing, violations):
 def check_field_contract(files, missing, violations):
     import sqlite3
     import yaml
-    from core.signal import Signal
-    import core.analytics as analytics
+    try:
+        from core.signal import Signal
+        import core.analytics as analytics
+    except SyntaxError:
+        return  # 语法错误已由 check_clocks 上报
 
     fc_path = os.path.join(REPO_ROOT, "contracts", "analytics", "field_contract.yaml")
     m1_path = os.path.join(analytics._MIGRATIONS_DIR, "0001_analytics.sql")

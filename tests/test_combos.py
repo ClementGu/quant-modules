@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core import DataError, Signal
+from core import AnalyticsStore, DataError, Signal
 from core.context import Ctx
 from combos.dsl import (
     apply_output, gate, intersect, parallel, run_combo, series, union, weighted,
@@ -210,7 +210,71 @@ def test_run_combo_multi_node_union():
     }
     r = run_combo(combo, ms)
     codes = sorted((s.code, s.module_id) for s in r)
-    assert codes == [("600000", "trend"), ("600001", "dip"), ("600001", "trend"), ("600002", "dip")]
+    # C-v3.2.9：同 (market,code,date) 归并唯一（600001 在 trend/dip 两路 → 合并为 dip+trend）
+    assert codes == [("600000", "trend"), ("600001", "dip+trend"), ("600002", "dip")]
+
+
+def test_run_combo_merge_ticket_fields():
+    combo = {"combo_id": "u", "gate": None,
+             "nodes": [{"op": "union", "of": ["trend", "dip"]}],
+             "output": {"top_n": 20, "min_confidence": 0.0}}
+    ms = {
+        "trend": [_sig(code="600000", module_id="trend", direction="long", score=0.8, confidence=0.6)],
+        "dip": [_sig(code="600000", module_id="dip", direction="short", score=0.5, confidence=0.9)],
+    }
+    r = run_combo(combo, ms)
+    assert len(r) == 1
+    s = r[0]
+    assert s.direction == "observe"       # 冲突 → observe
+    assert s.score == 0.8                # max
+    assert s.confidence == 0.9           # max
+    assert s.module_id == "dip+trend"    # 排序 + join
+    assert s.reason.startswith("combo_merge:")
+
+
+def test_union_combo_write_bundle_success():
+    # union 同票归并唯一 → write_run_bundle 不撞 sig_combo PK
+    import tempfile
+    combo = {"combo_id": "u", "gate": None,
+             "nodes": [{"op": "union", "of": ["trend", "dip"]}],
+             "output": {"top_n": 20, "min_confidence": 0.0}}
+    ms = {
+        "trend": [_sig(code="600000", module_id="trend")],
+        "dip": [_sig(code="600000", module_id="dip")],
+    }
+    merged = run_combo(combo, ms)
+    assert len(merged) == 1
+    combo_rows = [("u", s.market, s.code, s.date, s.direction, s.score, s.confidence, "[]") for s in merged]
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"))
+        try:
+            st.write_run_bundle("r1", "v1", "ph", "ch", "uh", "lh", "2026-12-10", "2026-12-10", "cf",
+                                "ok", "[]", "s", "f", [], [], combo_rows, "ph", 1, "{}", [("sh", "600000")])
+            assert st.conn.execute("SELECT COUNT(*) FROM sig_combo").fetchone()[0] == 1
+        finally:
+            st.close()
+
+
+def test_run_combo_gate_allow_invalid():
+    combo = {"combo_id": "g", "gate": {"from": "sentiment.phase", "allow": "normal"},
+             "nodes": [{"op": "parallel", "of": ["dip"]}],
+             "output": {"top_n": 10, "min_confidence": 0.0}}
+    try:
+        run_combo(combo, {"dip": []})
+        assert False, "gate.allow 非数组应 DataError"
+    except DataError as e:
+        assert "invalid_combo_config" in str(e)
+
+
+def test_run_combo_unknown_module():
+    combo = {"combo_id": "u", "gate": None,
+             "nodes": [{"op": "union", "of": ["trend", "nope"]}],
+             "output": {"top_n": 10, "min_confidence": 0.0}}
+    try:
+        run_combo(combo, {"trend": []})
+        assert False, "引用未知模块应 DataError unknown_module"
+    except DataError as e:
+        assert "unknown_module" in str(e)
 
 
 def main():

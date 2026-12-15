@@ -1,2 +1,7 @@
 __pycache__/
 *.pyc
+*.db
+*.db-wal
+*.db-shm
+ocr-report.json
+gate.log
