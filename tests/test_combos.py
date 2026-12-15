@@ -149,6 +149,56 @@ def test_run_combo_gate_block_and_allow():
     assert len(run_combo(combo, ms, phase="normal")) == 1
 
 
+def test_weighted_per_group_denominator():
+    # 每组分母 = 该组参与模块权重和（不是全局总权重）
+    a = [_sig(code="600000", module_id="trend", score=0.8)]
+    b = [_sig(code="600001", module_id="dip", score=0.2)]
+    r = {s.code: s for s in weighted({"trend": a, "dip": b}, {"trend": 0.7, "dip": 0.3})}
+    assert abs(r["600000"].score - 0.8) < 1e-9   # 组分母 0.7，仅 trend 参与
+    assert abs(r["600001"].score - 0.2) < 1e-9   # 组分母 0.3，仅 dip 参与
+
+
+def test_weighted_group_zero_weight_error():
+    # 组内权重和为 0 → DataError empty_weight
+    a = [_sig(code="600000", module_id="trend")]
+    try:
+        weighted({"trend": a, "dip": []}, {"trend": 0.0, "dip": 1.0})
+        assert False, "组内权重和 0 应 DataError empty_weight"
+    except DataError as e:
+        assert "empty_weight" in str(e)
+
+
+def test_run_combo_weighted_list_rejected():
+    combo = {"combo_id": "w", "gate": None,
+             "nodes": [{"op": "weighted", "of": ["trend", "dip"]}],
+             "output": {"top_n": 10, "min_confidence": 0.0}}
+    try:
+        run_combo(combo, {"trend": [], "dip": []})
+        assert False, "weighted 的 of 为 list 应 DataError invalid_combo_config"
+    except DataError as e:
+        assert "invalid_combo_config" in str(e)
+
+
+def test_run_combo_gate_from_invalid():
+    combo = {"combo_id": "g", "gate": {"from": "foo.phase", "allow": ["normal"]},
+             "nodes": [{"op": "parallel", "of": ["dip"]}],
+             "output": {"top_n": 10, "min_confidence": 0.0}}
+    try:
+        run_combo(combo, {"dip": []})
+        assert False, "gate.from 非 sentiment.phase 应 DataError invalid_combo_config"
+    except DataError as e:
+        assert "invalid_combo_config" in str(e)
+
+
+def test_apply_output_top_n_non_int():
+    for top_n in ("abc", 2.5):
+        try:
+            apply_output([_sig()], {"top_n": top_n, "min_confidence": 0.0})
+            assert False, f"top_n={top_n!r} 非整数应 DataError invalid_top_n"
+        except DataError as e:
+            assert "invalid_top_n" in str(e)
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

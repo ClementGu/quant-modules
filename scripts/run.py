@@ -153,6 +153,7 @@ def main(argv=None) -> int:
                         help="筛选配置（回溯显式传 universe.backtest.yaml）")
     parser.add_argument("--combo-dir", default=os.path.join(REPO_ROOT, "combos"), help="combo yaml 目录")
     parser.add_argument("--limit-rules", default=None, help="limit_rules.yaml 路径（缺省按 §9 探测）")
+    parser.add_argument("--code-version", default=None, help="code_version（缺省 = git rev-parse HEAD）")
     parser.add_argument("--verbose", action="store_true", help="人读多行输出")
     args = parser.parse_args(argv)
 
@@ -161,8 +162,11 @@ def main(argv=None) -> int:
             raise EnvError("python_too_old: 需要 Python >= 3.11")
         run_date = args.date
         as_of = args.as_of if args.as_of else run_date
+        started_at = system_now()
 
-        code_version = _code_version()
+        code_version = (args.code_version or _code_version()).strip()
+        if not code_version:
+            raise EnvError("code_version_unavailable: code_version 为空")
         limit_rules_path = _probe_limit_rules(args.market_db, args.limit_rules)
         with open(limit_rules_path, "rb") as f:
             limit_rules_bytes = f.read()
@@ -201,8 +205,8 @@ def main(argv=None) -> int:
             result = apply_selector(ctx, sel_cfg)
             ctx.universe = result.pool
 
-            # 3.3 分配 run_id（在 sentiment 之前）
-            run_id = store.allocate_run_id(run_date)
+            # 3.3 分配 run_id（在 sentiment 之前；run_id 前缀 = resolved as_of）
+            run_id = store.allocate_run_id(as_of)
 
             mods = _discover_modules()
             sentiment_cfg = mods.pop("sentiment", None)
@@ -226,14 +230,12 @@ def main(argv=None) -> int:
             combos = _load_combos(args.combo_dir)
             combo_rows = []
             combo_summary = []
-            phase_by_combo = {}
             for combo in combos:
                 gate_cfg = combo.get("gate")
                 phase = None
                 if gate_cfg:
                     phase = store.read_phase(run_id, run_date)
                 combo_signals = run_combo(combo, module_signals, phase=phase)
-                phase_by_combo[combo["combo_id"]] = phase
                 for s in combo_signals:
                     combo_rows.append((
                         combo["combo_id"], s.market, s.code, s.date, s.direction,
@@ -258,25 +260,19 @@ def main(argv=None) -> int:
             degraded = sorted(set(ctx.degraded_reasons))
             status = "degraded" if degraded else "ok"
 
-            store.write_run(
+            # 5. 单事务落 sig_run/sig/module_run/sig_combo/universe_audit/universe_pool（任一失败全回滚）
+            finished_at = system_now()
+            store.write_run_bundle(
                 run_id, code_version, run_params_hash, combo_hash, result.rules_hash,
-                lr_hash, market.data_as_of, run_date, config_hash, status,
-                canonical_json(degraded), system_now(), system_now(),
+                lr_hash, market.data_as_of, as_of, config_hash, status,
+                canonical_json(degraded), started_at, finished_at,
+                all_signals, module_runs, combo_rows, result.pool_hash,
+                len(result.pool), canonical_json(result.counts), result.pool,
             )
-            store.write_signals(run_id, all_signals)
-            for module_id, m_status, cost, min_freq, used_freq, partial in module_runs:
-                store.write_module_run(run_id, module_id, m_status, cost, min_freq, used_freq, partial)
-            for row in combo_rows:
-                store.write_combo(run_id, *row)
-            store.write_universe_audit(
-                run_id, result.rules_hash, result.data_as_of, result.pool_hash,
-                len(result.pool), canonical_json(result.counts),
-            )
-            store.write_universe_pool(run_id, result.pool)
 
             out = {
                 "run_id": run_id,
-                "as_of": run_date,
+                "as_of": as_of,
                 "data_as_of": market.data_as_of,
                 "code_version": code_version,
                 "status": status,

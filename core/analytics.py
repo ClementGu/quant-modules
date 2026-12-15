@@ -133,6 +133,72 @@ class AnalyticsStore:
             )
 
     @_wrap_sqlite
+    def write_run_bundle(self, run_id, code_version, run_params_hash, combo_hash,
+                         universe_hash, limit_rules_hash, data_as_of, as_of, config_hash,
+                         status, degraded_reasons_json, started_at, finished_at,
+                         signals, module_runs, combo_rows, pool_hash, pool_count,
+                         counts_json, pool):
+        """§6.1 步骤 5：单事务落 sig_run/sig/module_run/sig_combo/universe_audit/universe_pool。
+
+        任一写失败整批回滚（0 行落地）。signals 逐条 validate，任一不过 → DataError。
+        module_runs: [(module_id, status, cost_ms, min_freq, used_freq, partial)]。
+        combo_rows: [(combo_id, market, code, date, direction, score, confidence, trace_json)]。
+        """
+        self._validate_degraded_reasons_json(degraded_reasons_json)
+        sigs = list(signals)
+        failures = []
+        for s in sigs:
+            errs = validate_signal(s)
+            if errs:
+                failures.append((s.module_id, s.code, s.date, errs))
+        if failures:
+            detail = "; ".join(f"{m}/{c}/{d}: {', '.join(e)}" for m, c, d, e in failures)
+            raise DataError(f"signal validation failed ({len(failures)}): {detail}")
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO sig_run (run_id, code_version, run_params_hash, combo_hash, "
+                "universe_hash, limit_rules_hash, data_as_of, as_of, config_hash, status, "
+                "degraded_reasons_json, started_at, finished_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (run_id, code_version, run_params_hash, combo_hash, universe_hash,
+                 limit_rules_hash, data_as_of, as_of, config_hash, status,
+                 degraded_reasons_json, started_at, finished_at),
+            )
+            self._conn.executemany(
+                "INSERT INTO sig (run_id, module_id, params_hash, market, code, date, "
+                "direction, score, confidence, reason, ttl_days, tags_json, as_of, "
+                "inputs_hash, trace_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (run_id, s.module_id, s.params_hash, s.market, s.code, s.date,
+                     s.direction, s.score, s.confidence, s.reason, s.ttl_days,
+                     canonical_json(s.tags), s.as_of, s.inputs_hash,
+                     canonical_json(s.trace) if s.trace is not None else None)
+                    for s in sigs
+                ],
+            )
+            for module_id, m_status, cost_ms, min_freq, used_freq, partial in module_runs:
+                self._conn.execute(
+                    "INSERT INTO module_run (run_id, module_id, status, cost_ms, min_freq, used_freq, partial) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (run_id, module_id, m_status, cost_ms, min_freq, used_freq, int(partial)),
+                )
+            for combo_id, market, code, date, direction, score, confidence, trace_json in combo_rows:
+                self._conn.execute(
+                    "INSERT INTO sig_combo (run_id, combo_id, market, code, date, direction, score, confidence, trace_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (run_id, combo_id, market, code, date, direction, score, confidence, trace_json),
+                )
+            self._conn.execute(
+                "INSERT INTO universe_audit (run_id, rules_hash, data_as_of, pool_hash, pool_count, counts_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (run_id, universe_hash, data_as_of, pool_hash, pool_count, counts_json, self._clock()),
+            )
+            self._conn.executemany(
+                "INSERT INTO universe_pool (run_id, market, code) VALUES (?, ?, ?)",
+                [(run_id, market, code) for market, code in pool],
+            )
+
+    @_wrap_sqlite
     def write_signals(self, run_id, signals) -> None:
         sigs = list(signals)
         failures = []
@@ -218,30 +284,41 @@ class AnalyticsStore:
 
     @_wrap_sqlite
     def allocate_run_id(self, as_of: str) -> str:
-        """§6.1 步骤 3.3 / §6.3：BEGIN IMMEDIATE + 3000ms 超时，seq = 同 as_of MAX+1。
+        """§6.1 步骤 3.3 / §6.3：BEGIN IMMEDIATE + 3000ms 超时 + run_seq 占位持久化。
 
-        run_id = f"{as_of}-{seq:04d}"。锁冲突（database is locked）→ 等 3000ms 仍超时 →
-        EnvError(2) lock_timeout（不静默排队、不无限重试）。用独立连接 + timeout=3.0。
+        seq = max(run_seq.seq, 同 as_of 的 sig_run 序号) + 1；在同一 BEGIN IMMEDIATE 事务内
+        INSERT INTO run_seq(as_of, seq) 占位（避免两个并发 run 同 as_of 拿同一 seq）。
+        冲突（IntegrityError）重试；锁冲突（database is locked）→ 等 3000ms 仍超时 →
+        EnvError(2) lock_timeout。允许 seq 缺口（cleanup_orphans 不清 run_seq）。
         """
         conn = sqlite3.connect(self.db_path, timeout=3.0)
         try:
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError as e:
-                if "locked" in str(e).lower():
-                    raise EnvError(f"lock_timeout: {e}")
-                raise
-            try:
-                row = conn.execute(
-                    "SELECT MAX(CAST(substr(run_id, ?) AS INTEGER)) FROM sig_run WHERE run_id LIKE ?",
-                    (len(as_of) + 2, as_of + "-%"),
-                ).fetchone()
-                seq = (row[0] or 0) + 1
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
-            return f"{as_of}-{seq:04d}"
+            for _ in range(3):
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as e:
+                    if "locked" in str(e).lower():
+                        raise EnvError(f"lock_timeout: {e}")
+                    raise
+                try:
+                    rseq = conn.execute(
+                        "SELECT MAX(seq) FROM run_seq WHERE as_of=?", (as_of,)
+                    ).fetchone()[0]
+                    sseq = conn.execute(
+                        "SELECT MAX(CAST(substr(run_id, ?) AS INTEGER)) FROM sig_run WHERE run_id LIKE ?",
+                        (len(as_of) + 2, as_of + "-%"),
+                    ).fetchone()[0]
+                    seq = max(rseq or 0, sseq or 0) + 1
+                    conn.execute("INSERT INTO run_seq (as_of, seq) VALUES (?, ?)", (as_of, seq))
+                    conn.execute("COMMIT")
+                    return f"{as_of}-{seq:04d}"
+                except sqlite3.IntegrityError:
+                    conn.execute("ROLLBACK")
+                    continue
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+            raise EnvError(f"lock_timeout: seq 分配冲突重试耗尽（as_of={as_of}）")
         finally:
             conn.close()
 

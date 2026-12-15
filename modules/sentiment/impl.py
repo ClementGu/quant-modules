@@ -7,6 +7,8 @@ from core.context import Ctx
 from core.limit_rules import resolve_limit_pct
 from core.signal import canonical_json
 
+# §7.3 五原始量。limit_down 按设计计入统计（与 limit_up 同源），但无任何阶段规则消费它，
+# 故仅作计算留痕、不参与五阶段判定。
 QUANTITIES = ("limit_up", "limit_down", "max_board", "zhaban", "advance")
 
 
@@ -101,7 +103,8 @@ class Module:
                 max_board = streak
 
         zhaban_rate = touched / (sealed + touched) if (sealed + touched) > 0 else 0.0
-        if (sealed + touched) == 0:
+        # 仅当无任何有效数据（total==0）才无法计算炸板率并降级；sealed+touched==0 但 total>0 是合法 0 值
+        if total == 0:
             ctx.mark_degraded("zhaban_unavailable")
         if tol_affected:
             ctx.mark_degraded("unadjusted_warning")
@@ -171,6 +174,11 @@ class Module:
         days = ctx.market.trading_days("0001-01-01", ctx.date, as_of=ctx.as_of)
         need = pct_window + smooth
         window_days = days[-need:] if len(days) >= smooth else days
+        # 首日 prev_close 需要多取 window_days[0] 的前一交易日作为 lookback，避免首日 idx==0 被跳过 → 恒 0
+        if len(days) > len(window_days):
+            lookback_start = days[len(days) - len(window_days) - 1]
+        else:
+            lookback_start = window_days[0] if window_days else "0001-01-01"
 
         metas = {}
         bars_by_code = {}
@@ -180,8 +188,7 @@ class Module:
             if meta is None or meta.board is None or meta.is_st is None:
                 continue
             metas[(market, code)] = meta
-            start = window_days[0] if window_days else "0001-01-01"
-            bars = ctx.market.bars(market, code, start, ctx.date, as_of=ctx.as_of)
+            bars = ctx.market.bars(market, code, lookback_start, ctx.date, as_of=ctx.as_of)
             bars_by_code[(market, code)] = bars
             index_by_code[(market, code)] = {b.date: i for i, b in enumerate(bars)}
 

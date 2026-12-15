@@ -20,8 +20,14 @@ def load_limit_rules(path) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
         raise EnvError(f"limit_rules.yaml schema 非法: {path}")
     for i, r in enumerate(data["rules"]):
-        if not isinstance(r, dict) or "board" not in r or "limit_pct" not in r:
-            raise EnvError(f"limit_rules.yaml 规则[{i}] 缺字段 board/limit_pct: {path}")
+        if not isinstance(r, dict):
+            raise EnvError(f"limit_rules.yaml 规则[{i}] 非 dict: {path}")
+        for k in ("board", "effective_from", "limit_pct"):
+            if k not in r:
+                raise EnvError(f"limit_rules.yaml 规则[{i}] 缺字段 {k}: {path}")
+        lp = r["limit_pct"]
+        if isinstance(lp, bool) or not isinstance(lp, (int, float)) or not (0 < lp < 1):
+            raise EnvError(f"limit_rules.yaml 规则[{i}] limit_pct 非法（须 0<pct<1）: {lp!r}")
     return data
 
 

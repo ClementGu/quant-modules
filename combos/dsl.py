@@ -83,8 +83,11 @@ def weighted(streams, weights) -> list[Signal]:
 
     out = []
     for key, items in groups.items():
-        score = sum(w * s.score for _, s, w in items) / total_w
-        confidence = sum(w * s.confidence for _, s, w in items) / total_w
+        group_w = sum(w for _, _, w in items)
+        if group_w == 0:
+            raise DataError("empty_weight: 组内权重和为 0")
+        score = sum(w * s.score for _, s, w in items) / group_w
+        confidence = sum(w * s.confidence for _, s, w in items) / group_w
         module_ids = "+".join(sorted({m for m, _, _ in items}))
         trace = [
             {
@@ -92,7 +95,7 @@ def weighted(streams, weights) -> list[Signal]:
                 "raw_score": _raw_score(s),
                 "norm_score": s.score,
                 "weight": w,
-                "contribution": w * s.score / total_w,
+                "contribution": w * s.score / group_w,
             }
             for m, s, w in items
         ]
@@ -136,12 +139,15 @@ def apply_output(stream, output_cfg) -> list[Signal]:
     """§5.4：confidence≥min_confidence 过滤 → score↓ → 同分 (market,code)↑ → 取前 top_n。"""
     top_n = output_cfg.get("top_n")
     min_confidence = output_cfg.get("min_confidence", 0.0)
-    if top_n is not None and int(top_n) <= 0:
-        raise DataError(f"invalid_top_n: top_n={top_n} 必须 > 0")
+    if top_n is not None:
+        if isinstance(top_n, bool) or not isinstance(top_n, int):
+            raise DataError(f"invalid_top_n: top_n={top_n!r} 必须为整数")
+        if top_n <= 0:
+            raise DataError(f"invalid_top_n: top_n={top_n} 必须 > 0")
     kept = [s for s in stream if s.confidence >= min_confidence]
     kept.sort(key=lambda s: (-s.score, s.market, s.code))
     if top_n is not None:
-        kept = kept[: int(top_n)]
+        kept = kept[: top_n]
     return kept
 
 
@@ -153,6 +159,10 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
     - runners/ctx: series 需要（dict[module_id, callable(ctx)->list[Signal]] + 初始 ctx）。
     """
     nodes = combo.get("nodes") or []
+    gate_cfg = combo.get("gate")
+    if gate_cfg:
+        if not isinstance(gate_cfg, dict) or gate_cfg.get("from") != "sentiment.phase":
+            raise DataError(f"invalid_combo_config: gate.from 必须为 sentiment.phase，got {gate_cfg!r}")
     current = []
     for node in nodes:
         op = node.get("op")
@@ -164,7 +174,10 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
         elif op == "intersect":
             current = intersect(*[module_signals.get(m, []) for m in node["of"]])
         elif op == "weighted":
-            current = weighted({m: module_signals.get(m, []) for m in node["of"]}, node["of"])
+            of = node["of"]
+            if not isinstance(of, dict):
+                raise DataError(f"invalid_combo_config: weighted 的 of 必须为 mapping，got {of!r}")
+            current = weighted({m: module_signals.get(m, []) for m in of}, of)
         elif op == "series":
             if runners is None or ctx is None:
                 raise DataError("series 算子需要 runners 与 ctx")

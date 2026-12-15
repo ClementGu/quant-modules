@@ -26,7 +26,8 @@ SCAN_PY_GLOBS = [
 # 故去掉尾部 \b，按意图拦 SELECT *（准则10 点名）。
 _SELECT_STAR_RE = re.compile(r"\bselect\s+\*", re.IGNORECASE)
 _RAISE_SQLITE_RE = re.compile(r"raise\s+sqlite3\.")
-_RANDOM_CALL_RE = re.compile(r"\brandom\.(random|randint|choice|uniform|shuffle|sample)\b")
+_RANDOM_CALL_RE = re.compile(r"\brandom\.(random|randint|randrange|choice|choices|uniform|shuffle|sample)\b")
+_RANDOM_RANDOM_CTOR_RE = re.compile(r"\brandom\.Random\(\s*\)")
 _RANDOM_SEED_RE = re.compile(r"\brandom\.seed\s*\(")
 _ABS_PATH_RE = re.compile(r"/(Users|home|root)/[A-Za-z0-9_.-]+")
 _KEY_RE = re.compile(r"(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY)")
@@ -56,10 +57,10 @@ def _read(f):
 
 def _is_clock_call(node):
     f = node.func
-    if isinstance(f, ast.Name) and f.id == "now":
+    if isinstance(f, ast.Name) and f.id in ("now", "time"):   # now() / from time import time; time()
         return True
     if isinstance(f, ast.Attribute):
-        if f.attr in ("now", "today"):
+        if f.attr in ("now", "today", "utcnow"):              # datetime.now/date.today/datetime.utcnow
             return True
         if f.attr == "time" and isinstance(f.value, ast.Name) and f.value.id == "time":
             return True
@@ -185,21 +186,28 @@ def check_module_write_api(files, missing, violations):
 def check_random(files, missing, violations):
     for f in files:
         src = _read(f)
-        if _RANDOM_CALL_RE.search(src) and not _RANDOM_SEED_RE.search(src):
+        if _RANDOM_RANDOM_CTOR_RE.search(src):
+            violations.append(f"{_relpath(f)}: random.Random() 无 seed")
+        elif _RANDOM_CALL_RE.search(src) and not _RANDOM_SEED_RE.search(src):
             violations.append(f"{_relpath(f)}: random 无显式 seed")
 
 
 def check_module_yaml(files, missing, violations):
     from core.module import load_module_yaml
-    for path in sorted(glob.glob(os.path.join(REPO_ROOT, "modules", "*", "module.yaml"))):
-        rel = _relpath(path)
-        if not os.path.isfile(path):
-            missing.append(rel)
+    base = os.path.join(REPO_ROOT, "modules")
+    for d in sorted(os.listdir(base)):
+        dpath = os.path.join(base, d)
+        if not os.path.isdir(dpath):
+            continue
+        yaml_path = os.path.join(dpath, "module.yaml")
+        if not os.path.isfile(yaml_path):
+            if os.path.isfile(os.path.join(dpath, "impl.py")):
+                violations.append(f"modules/{d}: 缺 module.yaml")
             continue
         try:
-            load_module_yaml(path)
+            load_module_yaml(yaml_path)
         except Exception as e:
-            violations.append(f"{rel}: {e}")
+            violations.append(f"modules/{d}/module.yaml: {e}")
 
 
 def check_field_contract(files, missing, violations):

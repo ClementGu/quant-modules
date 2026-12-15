@@ -102,12 +102,66 @@ def _make_market(tmp, n=3000, calendar=True, run_date=RUN_DATE):
     return db
 
 
+def _make_market_dates(tmp, n, dates):
+    """多日期合成 market.db：每个 code 在 dates 的每天都有 bar。"""
+    db = os.path.join(tmp, "market.db")
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE meta_symbol (market TEXT, code TEXT, name TEXT, board TEXT, is_st INTEGER, list_date TEXT);"
+        "CREATE TABLE symbol_registry (market TEXT, code TEXT, status TEXT, kind TEXT, first_seen TEXT, last_seen TEXT);"
+        "CREATE TABLE daily_kline (market TEXT, code TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL, amount_cents INTEGER);"
+        "CREATE TABLE trade_calendar (date TEXT);"
+    )
+    for d in dates:
+        conn.execute("INSERT INTO trade_calendar VALUES (?)", (d,))
+    for i in range(n):
+        code = f"{600000 + i:06d}"
+        conn.execute("INSERT INTO meta_symbol VALUES ('sh',?,?, 'main', 0, '2020-01-02')", (code, code))
+        conn.execute("INSERT INTO symbol_registry VALUES ('sh',?, 'listed', 'stock', '2020-01-02', ?)", (code, dates[-1]))
+        for d in dates:
+            conn.execute("INSERT INTO daily_kline VALUES ('sh',?,?, 10, 10, 10, 10, 100, 100000)", (code, d))
+    conn.commit()
+    conn.close()
+    return db
+
+
+def _dip_db(tmp, name, vol_last=50.0):
+    """单代码回踩票 fixture（22 根 bar），最后一天量可调（缩量 50 → 产信号，放量 100 → 不产）。"""
+    db = os.path.join(tmp, name)
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE meta_symbol (market TEXT, code TEXT, name TEXT, board TEXT, is_st INTEGER, list_date TEXT);"
+        "CREATE TABLE symbol_registry (market TEXT, code TEXT, status TEXT, kind TEXT, first_seen TEXT, last_seen TEXT);"
+        "CREATE TABLE daily_kline (market TEXT, code TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL, amount_cents INTEGER);"
+        "CREATE TABLE trade_calendar (date TEXT);"
+    )
+    days = _weekdays("2024-01-02", 22)
+    for d in days:
+        conn.execute("INSERT INTO trade_calendar VALUES (?)", (d,))
+    conn.execute("INSERT INTO meta_symbol VALUES ('sh','600000','x','main',0,'2023-01-04')")
+    conn.execute("INSERT INTO symbol_registry VALUES ('sh','600000','listed','stock','2023-01-04',?)", (days[-1],))
+    for i, d in enumerate(days):
+        if i < 2:
+            c, v = 10.0, 100.0
+        elif i < 16:
+            c, v = 10.0 + 1.6 * (i - 2) / 13.0, 100.0
+        else:
+            c, v = 11.6 - 0.46 * (i - 15) / 6.0, 50.0
+        if i == len(days) - 1:
+            v = vol_last
+        conn.execute("INSERT INTO daily_kline VALUES (?,?,?,?,?,?,?,?,?)",
+                     ("sh", "600000", d, c, c, c, c, v, 100000))
+    conn.commit()
+    conn.close()
+    return db
+
+
 def _run_py(tmp, db, adb, extra=None):
     sel = _write_selector_config(tmp)
     rules = _write_limit_rules(tmp)
     cmd = [sys.executable, os.path.join(ROOT, "scripts", "run.py"),
            "--market-db", db, "--analytics-db", adb, "--date", RUN_DATE,
-           "--selector-config", sel, "--limit-rules", rules]
+           "--selector-config", sel, "--limit-rules", rules, "--code-version", "test-code-version"]
     if extra:
         cmd += extra
     return subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT)
@@ -233,12 +287,12 @@ def _small_market(tmp, board="main", run_date=RUN_DATE):
         "CREATE TABLE trade_calendar (date TEXT);"
     )
     days = _weekdays("2026-11-02", 30)
-    for d in days + [run_date]:
+    for d in days:
         conn.execute("INSERT OR IGNORE INTO trade_calendar VALUES (?)", (d,))
     for market, code in (("sh", "600000"), ("sh", "600001"), ("sh", "600002")):
         conn.execute("INSERT INTO meta_symbol VALUES (?,?,?,?,0,'2020-01-02')", (market, code, code, board))
-        conn.execute("INSERT INTO symbol_registry VALUES (?,?, 'listed', 'stock', '2020-01-02', ?)", (market, code, run_date))
-        for i, d in enumerate(days + [run_date]):
+        conn.execute("INSERT INTO symbol_registry VALUES (?,?, 'listed', 'stock', '2020-01-02', ?)", (market, code, days[-1]))
+        for i, d in enumerate(days):
             c = 10.0 + 0.01 * i
             conn.execute("INSERT INTO daily_kline VALUES (?,?,?,?,?,?,?,?,?)",
                          (market, code, d, c, c * 1.05, c * 0.99, c, 100.0, 100000))
@@ -374,6 +428,164 @@ def test_run_gate_phase_missing():
                 assert e.code == 2 and "gate_phase_missing" in str(e)
         finally:
             st.close()
+
+
+def test_allocate_run_id_concurrent():
+    import threading
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "analytics.db")
+        st = AnalyticsStore(db)
+        results = []
+        lock = threading.Lock()
+
+        def worker():
+            r = st.allocate_run_id(RUN_DATE)
+            with lock:
+                results.append(r)
+
+        ts = [threading.Thread(target=worker) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        st.close()
+        assert sorted(results) == [f"{RUN_DATE}-0001", f"{RUN_DATE}-0002"]
+
+
+def test_run_as_of_resolved():
+    dates = ["2026-12-09", "2026-12-10"]
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market_dates(tmp, 3000, dates)
+        adb = os.path.join(tmp, "analytics.db")
+        sel = _write_selector_config(tmp)
+        rules = _write_limit_rules(tmp)
+        p = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "scripts", "run.py"),
+             "--market-db", db, "--analytics-db", adb, "--date", "2026-12-09", "--as-of", "2026-12-10",
+             "--selector-config", sel, "--limit-rules", rules, "--code-version", "test-code-version"],
+            capture_output=True, text=True, cwd=ROOT)
+        assert p.returncode == 0, p.stderr
+        out = json.loads(p.stdout)
+        assert out["as_of"] == "2026-12-10"
+        assert out["run_id"].startswith("2026-12-10-")
+        conn = sqlite3.connect(adb)
+        row = conn.execute("SELECT as_of FROM sig_run WHERE run_id=?", (out["run_id"],)).fetchone()
+        conn.close()
+        assert row[0] == "2026-12-10"
+
+
+def test_sentiment_no_zhaban_unavailable_normal():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _small_market(tmp)
+        rules = load_limit_rules(_write_limit_rules(tmp))["rules"]
+        cfg = load_module_yaml(os.path.join(ROOT, "modules", "sentiment", "module.yaml"))
+        from modules.sentiment.impl import Module
+        reader = SqliteMarketReader(db)
+        try:
+            ctx = Ctx(date=reader.data_as_of, as_of=None, freq="1d", clock="",
+                      market=reader, universe=[("sh", "600000"), ("sh", "600001"), ("sh", "600002")],
+                      params={"limit_pct_by_board": rules}, logger=None, cache=None)
+            Module(cfg).run(ctx)
+            assert "zhaban_unavailable" not in ctx.degraded_reasons
+        finally:
+            reader.close()
+
+
+def test_run_determinism_full_tables():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market(tmp, n=3000)
+        adb = os.path.join(tmp, "analytics.db")
+        p1 = _run_py(tmp, db, adb)
+        p2 = _run_py(tmp, db, adb)
+        assert p1.returncode == 0 and p2.returncode == 0, (p1.stderr, p2.stderr)
+        rid1 = json.loads(p1.stdout)["run_id"]
+        rid2 = json.loads(p2.stdout)["run_id"]
+        assert rid1 != rid2
+        conn = sqlite3.connect(adb)
+
+        def state(rid):
+            def q(sql):
+                return [tuple(r) for r in conn.execute(sql, (rid,))]
+            return {
+                "sig_run": q("SELECT code_version, run_params_hash, combo_hash, universe_hash, limit_rules_hash, data_as_of, as_of, config_hash, status, degraded_reasons_json FROM sig_run WHERE run_id=?"),
+                "sig": q("SELECT module_id, params_hash, market, code, date, direction, score, confidence, reason, ttl_days, tags_json, as_of, inputs_hash, trace_json FROM sig WHERE run_id=?"),
+                "sig_phase": q("SELECT date, phase, inputs_hash, thresholds_json FROM sig_phase WHERE run_id=?"),
+                "module_run": q("SELECT module_id, status, min_freq, used_freq, partial FROM module_run WHERE run_id=? ORDER BY module_id"),
+                "sig_combo": q("SELECT combo_id, market, code, date, direction, score, confidence, trace_json FROM sig_combo WHERE run_id=? ORDER BY combo_id, market, code"),
+                "universe_audit": q("SELECT rules_hash, data_as_of, pool_hash, pool_count, counts_json FROM universe_audit WHERE run_id=?"),
+                "universe_pool": q("SELECT market, code FROM universe_pool WHERE run_id=? ORDER BY market, code"),
+            }
+
+        assert state(rid1) == state(rid2)
+        conn.close()
+
+
+def test_dip_data_sensitivity():
+    cfg = load_module_yaml(os.path.join(ROOT, "modules", "dip", "module.yaml"))
+    from modules.dip.impl import Module
+
+    def run(db):
+        reader = SqliteMarketReader(db)
+        try:
+            ctx = Ctx(date=reader.data_as_of, as_of=None, freq="1d", clock="", market=reader,
+                      universe=[("sh", "600000")], params={}, logger=None, cache=None)
+            return Module(cfg).run(ctx)
+        finally:
+            reader.close()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        s1 = run(_dip_db(tmp, "a.db", vol_last=50.0))
+        s2 = run(_dip_db(tmp, "b.db", vol_last=100.0))
+        assert len(s1) == 1
+        assert s1 != s2, "改 1 根 bar（量）后 dip 输出必须变化"
+
+
+def test_dip_universe_order_independent():
+    cfg = load_module_yaml(os.path.join(ROOT, "modules", "dip", "module.yaml"))
+    from modules.dip.impl import Module
+
+    def run(universe):
+        reader = SqliteMarketReader(_dip_db(tempfile.mkdtemp(), "x.db", vol_last=50.0))
+        try:
+            ctx = Ctx(date=reader.data_as_of, as_of=None, freq="1d", clock="", market=reader,
+                      universe=universe, params={}, logger=None, cache=None)
+            return sorted(Module(cfg).run(ctx), key=lambda s: (s.market, s.code))
+        finally:
+            reader.close()
+
+    u = [("sh", "600000")]
+    assert run(u) == run(u[::-1])
+
+
+def test_limit_rules_validation():
+    with tempfile.TemporaryDirectory() as tmp:
+        bad = os.path.join(tmp, "bad.yaml")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("""version: 1
+rules:
+  - board: main
+    is_st: false
+    limit_pct: 1.5
+    effective_from: "1990-12-19"
+""")
+        try:
+            load_limit_rules(bad)
+            assert False, "limit_pct 越界应 EnvError"
+        except EnvError:
+            pass
+        bad2 = os.path.join(tmp, "bad2.yaml")
+        with open(bad2, "w", encoding="utf-8") as f:
+            f.write("""version: 1
+rules:
+  - board: main
+    is_st: false
+    limit_pct: 0.10
+""")
+        try:
+            load_limit_rules(bad2)
+            assert False, "缺 effective_from 应 EnvError"
+        except EnvError:
+            pass
 
 
 def main():

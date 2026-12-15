@@ -140,6 +140,41 @@ def test_selfcheck_missing_file_exit2():
         assert code == 2
 
 
+def test_selfcheck_clock_utcnow_blocked():
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        _append(os.path.join(tmp, "core", "analytics.py"),
+                "def _bad():\n    from datetime import datetime\n    return datetime.utcnow()")
+        code, _, _ = _run(tmp)
+        assert code == 1
+
+
+def test_selfcheck_clock_time_bare_blocked():
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        _append(os.path.join(tmp, "core", "analytics.py"),
+                "def _bad():\n    from time import time\n    return time()")
+        code, _, _ = _run(tmp)
+        assert code == 1
+
+
+def test_selfcheck_random_ctor_blocked():
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        _append(os.path.join(tmp, "core", "signal.py"), "import random\n_r = random.Random()")
+        code, _, _ = _run(tmp)
+        assert code == 1
+
+
+def test_selfcheck_module_missing_yaml():
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        os.remove(os.path.join(tmp, "modules", "trend", "module.yaml"))
+        code, out, _ = _run(tmp)
+        assert code == 1
+        assert "module.yaml" in out
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

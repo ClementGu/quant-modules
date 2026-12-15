@@ -5,7 +5,7 @@ version: 1.0.0
 entry: run
 inputs: [daily_kline, meta_symbol, trade_calendar, universe]
 outputs: [phase]
-warmup_days: 20
+warmup_days: 24
 cost_ms_budget: 800
 params_schema:
   pct_window: {type: int, default: 20}

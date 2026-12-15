@@ -598,9 +598,10 @@ def test_migration_0002_rebuild_audit_log():
             idx = {r["name"] for r in st.conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
             assert "idx_audit_log_ts_actor_action" in idx
             seqs = [r["seq"] for r in st.conn.execute("SELECT seq FROM schema_history ORDER BY seq")]
-            assert seqs == [1, 2, 3]   # 0001 预置 + 0002 + 0003（本单新增）
+            assert seqs == [1, 2, 3, 4]   # 0001 预置 + 0002 + 0003 + 0004（run_seq）
             assert seqs.count(2) == 1
             assert seqs.count(3) == 1
+            assert seqs.count(4) == 1
         finally:
             st.close()
 
@@ -652,6 +653,82 @@ def test_data_as_of_unavailable_empty_daily_kline():
         finally:
             reader.close()
 
+
+
+def test_write_run_bundle_atomic():
+    # §6.1 步骤 5：单事务；任一写失败（非法 combo direction → CHECK 拒）整批回滚，六表 0 行
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"))
+        try:
+            combo_rows = [("c1", "sh", "600000", "2026-12-10", "hold", 0.5, 0.5, "[]")]
+            try:
+                st.write_run_bundle(
+                    "r1", "v1", "ph", "ch", "uh", "lh", "2026-12-10", "2026-12-10", "cf",
+                    "ok", "[]", "s", "f", [], [], combo_rows, "pool_hash", 1, "{}", [("sh", "600000")],
+                )
+                assert False, "非法 direction 应 DataError"
+            except DataError as e:
+                assert "integrity_violation" in str(e)
+            for t in ("sig_run", "sig", "module_run", "sig_combo", "universe_audit", "universe_pool"):
+                n = st.conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                assert n == 0, f"{t} 应 0 行"
+        finally:
+            st.close()
+
+
+def test_write_run_bundle_success():
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"))
+        try:
+            sigs = [_make_signal(code="600000", module_id="trend", params_hash="p1")]
+            module_runs = [("trend", "ok", 10, "1d", "1d", 0)]
+            combo_rows = [("c1", "sh", "600000", "2026-12-10", "long", 0.5, 0.5, "[]")]
+            st.write_run_bundle(
+                "r1", "v1", "ph", "ch", "uh", "lh", "2026-12-10", "2026-12-10", "cf",
+                "ok", "[]", "s", "f", sigs, module_runs, combo_rows, "pool_hash", 1, "{}",
+                [("sh", "600000")],
+            )
+            for t, want in (("sig_run", 1), ("sig", 1), ("module_run", 1), ("sig_combo", 1),
+                            ("universe_audit", 1), ("universe_pool", 1)):
+                assert st.conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] == want, t
+        finally:
+            st.close()
+
+
+def test_migration_0003_upgrade():
+    # 模拟 0001+0002 已落库且有旧 sig_run 行 → 开 AnalyticsStore 只跑 0003(+0004)，断言回填/索引/seq
+    import core.analytics as analytics
+    with open(os.path.join(analytics._MIGRATIONS_DIR, "0001_analytics.sql"), encoding="utf-8") as f:
+        m1 = f.read()
+    with open(os.path.join(analytics._MIGRATIONS_DIR, "0002_audit_log_pk.sql"), encoding="utf-8") as f:
+        m2 = f.read()
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "analytics.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(m1)
+        conn.executescript(m2)
+        conn.execute(
+            "INSERT INTO sig_run (run_id, code_version, run_params_hash, combo_hash, universe_hash, "
+            "limit_rules_hash, data_as_of, config_hash, status, degraded_reasons_json, started_at, finished_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("2026-12-09-0001", "v1", "ph", "ch", "uh", "lh", "2026-12-09", "cf", "ok", "[]", "s", "f"),
+        )
+        conn.execute("INSERT INTO schema_history (schema_hash, ts) VALUES (?, ?)", (hashlib.sha256(m1.encode()).hexdigest(), "t1"))
+        conn.execute("INSERT INTO schema_history (schema_hash, ts) VALUES (?, ?)", (hashlib.sha256(m2.encode()).hexdigest(), "t2"))
+        conn.commit()
+        conn.close()
+        st = AnalyticsStore(db)
+        try:
+            row = st.conn.execute("SELECT run_id, as_of FROM sig_run WHERE run_id='2026-12-09-0001'").fetchone()
+            assert row["run_id"] == "2026-12-09-0001"   # 旧 run_id 不回改
+            assert row["as_of"] == "2026-12-09"         # as_of 回填 = data_as_of
+            idx = {r["name"] for r in st.conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+            assert "idx_sig_run_as_of" in idx
+            seqs = [r["seq"] for r in st.conn.execute("SELECT seq FROM schema_history ORDER BY seq")]
+            assert seqs == [1, 2, 3, 4]
+            assert seqs.count(3) == 1 and seqs.count(4) == 1
+        finally:
+            st.close()
 
 
 def main():

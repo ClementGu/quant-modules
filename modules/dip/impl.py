@@ -33,11 +33,15 @@ class Module(ModuleBase):
         params_hash = module_params_hash(self.config.params)
         candidates = []
 
+        # 按最大 lookback（warmup）从 trading_days 截尾加载，不拉 0001-01-01 全史（perf）
+        days = ctx.market.trading_days("0001-01-01", ctx.date, as_of=ctx.as_of)
+        start = days[-(warmup + 1)] if len(days) >= warmup + 1 else "0001-01-01"
+
         for market, code in ctx.universe:
             meta = ctx.market.meta(market, code)
             if meta is None or meta.board is None or meta.is_st is None:
                 continue
-            bars = ctx.market.bars(market, code, "0001-01-01", ctx.date, as_of=ctx.as_of)
+            bars = ctx.market.bars(market, code, start, ctx.date, as_of=ctx.as_of)
             if len(bars) < warmup or (bars and bars[-1].date != ctx.date):
                 continue
             window = bars[-warmup:]
