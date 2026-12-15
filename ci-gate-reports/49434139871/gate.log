@@ -1,0 +1,207 @@
+▸ base=main
+open-code-review v1.14.3 (f6379f71) linux/amd64
+built at: 2026-11-24T08:10:10Z
+https://github.com/alibaba/open-code-review
+▸ 判定脚本来自 origin/main
+▸ provider=deepseek model=deepseek-reasoner（key 由环境变量注入）
+▸ mode=review --from origin/main
+[ocr] 17 file(s) changed, reviewing 15 in /home/runner/work/quant-modules/quant-modules
+[ocr] Skipping tests/test_core.py — filtered by path/extension rules
+[ocr] Skipping tests/test_selector.py — filtered by path/extension rules
+[ocr] Filtered 2 file(s) by include/exclude rules
+[ocr] estimated cost: ~15 file(s), est. 340K input + 80K output ≈ 420K total tokens (rough; agent tool-use inflates this — actual reported after run)
+[ocr] token budget: 5.0M (dispatch stops once exceeded)
+[ocr] Skipping plan phase for group "migrations/0002_audit_log_pk.sql" (1 file(s), max 19 lines, total 19 lines)
+[ocr]   ▶ code_search search_text=audit_log
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=migrations
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read start_line=70 end_line=120 file_path=migrations/0001_analytics.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/analytics.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_core.py start_line=540 end_line=640
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read_diff path_array=[core/analytics.py core/errors.py]
+[ocr]   ✔ file_read_diff (0s)
+[ocr] Plan completed for group "contracts/analytics/field_contract.yaml,core/analytics.py"
+[ocr] Plan completed for group "scripts/selector.py,selector/__init__.py,selector/config.py,selector/engine.py,selector/universe.backtest.yaml,selector/universe.yaml"
+[ocr]   ▶ code_search search_text=write_audit
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=audit_log file_patterns=[scripts/ selector/ core/]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true file_patterns=[core/]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=120 file_path=core/analytics.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/errors.py start_line=1 end_line=100
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0002_audit_log_pk.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=migrations
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read end_line=213 file_path=core/analytics.py start_line=120
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0001_analytics.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=canonical_json
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=tags_json
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=degraded_reasons_json
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=migration_state_inconsistent
+[ocr]   ✔ code_search (3ms)
+[ocr] Round 1/2 added no new findings for group "migrations/0002_audit_log_pk.sql"; stopping early
+[ocr]   ▶ file_read file_path=core/__init__.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=650 file_path=tests/test_core.py start_line=480
+[ocr]   ✔ file_read (2ms)
+[ocr] Plan completed for group "core/__init__.py,core/context.py,core/errors.py,core/module.py,core/signal.py,tests/run_core.sh"
+[ocr]   ▶ file_read file_path=core/__init__.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/run_core.sh
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_find query_name=scripts/
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ code_search search_text=MarketReader file_patterns=[*.py]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=data_as_of file_patterns=[*.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=runtime_checkable file_patterns=[*.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=canonical_json file_patterns=[*.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read_diff path_array=[core/analytics.py]
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ file_find query_name=tests/test_
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ code_search search_text=pit file_patterns=[selector/ core/]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[selector/ core/] search_text=as_of=
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=sys.path.insert
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=apply_selector|mark_degraded|degraded_reasons
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=45 file_path=tests/test_core.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_selector.py
+[ocr]   ▶ file_read file_path=tests/test_core.py start_line=1 end_line=30
+[ocr]   ✔ file_read (2ms)
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=30 file_path=tests/test_selector.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=110 file_path=core/context.py start_line=60
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=270 file_path=tests/test_selector.py start_line=225
+[ocr]   ✔ file_read (4ms)
+[ocr]   ▶ file_read end_line=45 file_path=core/module.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=230 file_path=tests/test_core.py start_line=170
+[ocr]   ✔ file_read (2ms)
+[ocr] Round 1/2 added no new findings for group "contracts/analytics/field_contract.yaml,core/analytics.py"; stopping early
+[ocr]   ▶ file_read end_line=677 file_path=tests/test_core.py start_line=650
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read start_line=440 end_line=469 file_path=tests/test_selector.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=def _require_ file_patterns=[core/module.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=ALL PASS file_patterns=[tests/]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[core/signal.py] search_text=def is_valid_date
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=SymbolAttr( file_patterns=[*.py]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=score_calibration file_patterns=[*.yaml *.yml]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=133 file_path=core/module.py start_line=60
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=80 file_path=selector/engine.py start_line=40
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=docs
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=selector/
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ file_read file_path=core/context.py start_line=1 end_line=60
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=232 file_path=core/context.py start_line=120
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=_is_valid_date file_patterns=[*.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=SystemExit|sys.exit file_patterns=[scripts/selector.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read_diff path_array=[core/analytics.py core/module.py core/signal.py]
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ file_find query_name=migrations/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=module.yaml
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search search_text=params_hash file_patterns=[*.py]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=_wrap_sqlite file_patterns=[*.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=240 file_path=core/analytics.py start_line=30
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_read end_line=427 file_path=tests/test_core.py start_line=370
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=_system_clock file_patterns=[*.py]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=system_now file_patterns=[*.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=70 file_path=core/signal.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=125 file_path=core/signal.py start_line=70
+[ocr]   ✔ file_read (2ms)
+[ocr] Round 1/2 added no new findings for group "core/__init__.py,core/context.py,core/errors.py,core/module.py,core/signal.py,tests/run_core.sh"; stopping early
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read_diff path_array=[core/context.py core/errors.py core/__init__.py]
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ file_read_diff path_array=[core/analytics.py core/module.py core/signal.py]
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ file_read file_path=core/context.py start_line=210
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=110 file_path=core/context.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[*.py *.sql *.yaml *.md] search_text=kind
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=selector
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=tests/test_selector.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=daily_kline file_patterns=[*.sql *.md *.yaml]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=.py
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=.md
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=README.md
+[ocr]   ✔ file_read (2ms)
+[ocr] Round 2/2 added no new findings for group "scripts/selector.py,selector/__init__.py,selector/config.py,selector/engine.py,selector/universe.backtest.yaml,selector/universe.yaml"; stopping early
+[ocr] Results written to ocr-report.json
+────────────────────────────────────────────────────────
+status=complete  files_reviewed=15  comments=1
+severity: low=1
+tokens=1218197  elapsed=4m29s
+
+✓ 通过：15 个文件审过，critical,high 级别 0 条。
+  注意口径：这只说明「ocr 没报严重问题」，不等于代码合格——
+  官方承认其大 PR 召回低于通用 agent，是拿召回换精度。
+verdict=pass
+coverage=15
+blocked=0
+────────────────────────────────────────────────────────
+门禁结论：exit 0
