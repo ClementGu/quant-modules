@@ -236,15 +236,30 @@ def main(argv=None) -> int:
                 if gate_cfg:
                     phase = store.read_phase(run_id, run_date)
                 combo_signals = run_combo(combo, module_signals, phase=phase)
+                # C-v3.2.9-2：gate 阻断是正常业务判定（非 degraded、非错误）——该 combo
+                # sig_combo 落 0 行 + audit_log 记 combo_gate_blocked + stdout combos[].gate_blocked=true。
+                gate_blocked = bool(gate_cfg) and phase not in gate_cfg.get("allow", [])
                 for s in combo_signals:
                     combo_rows.append((
                         combo["combo_id"], s.market, s.code, s.date, s.direction,
                         s.score, s.confidence, canonical_json(s.trace or []),
                     ))
+                if gate_blocked:
+                    # audit_log 现表结构（0002 后）PK 为自增代理键 id，多 combo 同 tick 阻断
+                    # 各自落独立行、互不撞 PK（旧 (ts,actor,action) 复合主键才会撞）。
+                    store.write_audit(
+                        "run", "combo_gate_blocked", combo["combo_id"],
+                        canonical_json({
+                            "combo_id": combo["combo_id"],
+                            "phase": phase,
+                            "allow": gate_cfg.get("allow", []),
+                        }),
+                    )
                 combo_summary.append({
                     "combo_id": combo["combo_id"],
                     "top_n": len(combo_signals),
                     "phase": phase,
+                    "gate_blocked": gate_blocked,
                 })
 
             # 5. 单事务落 sig_run/sig/module_run/sig_combo/universe_audit/universe_pool

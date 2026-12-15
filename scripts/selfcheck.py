@@ -215,6 +215,43 @@ def check_module_yaml(files, missing, violations):
             violations.append(f"modules/{d}/module.yaml: {e}")
 
 
+def check_thresholds_param_conflict():
+    """C-v3.2.9-3：params_schema 顶层 smooth/pct_window 与 thresholds 内联 dict 同名键
+    显式写死但不等 → exit 2 thresholds_param_conflict（单一真相源 = params_schema；
+    加载时覆盖同名键，但两处显式漂移必须被拦，防改一处忘另一处）。
+    """
+    import yaml
+    conflicts = []
+    base = os.path.join(REPO_ROOT, "modules")
+    for d in sorted(os.listdir(base)):
+        yaml_path = os.path.join(base, d, "module.yaml")
+        if not os.path.isdir(os.path.join(base, d)) or not os.path.isfile(yaml_path):
+            continue
+        try:
+            with open(yaml_path, encoding="utf-8") as f:
+                data = yaml.safe_load(f) or {}
+        except Exception:
+            continue  # 解析失败由 check_module_yaml 上报
+        schema = data.get("params_schema")
+        if not isinstance(schema, dict):
+            continue
+        thresholds_spec = schema.get("thresholds")
+        if not isinstance(thresholds_spec, dict):
+            continue
+        th_default = thresholds_spec.get("default")
+        if not isinstance(th_default, dict):
+            continue
+        for key in ("smooth", "pct_window"):
+            top = schema.get(key)
+            if isinstance(top, dict) and "default" in top and key in th_default:
+                if top["default"] != th_default[key]:
+                    conflicts.append(
+                        f"modules/{d}/module.yaml: params_schema.{key}={top['default']!r} "
+                        f"与 thresholds.{key}={th_default[key]!r} 不等"
+                    )
+    return conflicts
+
+
 def check_field_contract(files, missing, violations):
     import sqlite3
     import yaml
@@ -285,6 +322,11 @@ def main(argv=None) -> int:
     if missing:
         for m in sorted(set(missing)):
             print(f"缺文件: {m}", file=sys.stderr)
+        return 2
+    conflicts = check_thresholds_param_conflict()
+    if conflicts:
+        for c in conflicts:
+            print(f"thresholds_param_conflict: {c}", file=sys.stderr)
         return 2
     if violations:
         for v in violations:

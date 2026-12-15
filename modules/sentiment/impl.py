@@ -4,7 +4,6 @@ import hashlib
 from dataclasses import dataclass
 
 from core.context import Ctx
-from core.errors import EnvError
 from core.limit_rules import resolve_limit_pct
 from core.signal import canonical_json
 
@@ -44,12 +43,9 @@ class Module:
     def __init__(self, config):
         self.config = config
         self.p = config.params
-        # 顶层 smooth/pct_window 与 thresholds.smooth/pct_window 必须一致（以 thresholds 为准）
-        th = self.p.get("thresholds") or {}
-        if "smooth" in th and int(self.p["smooth"]) != int(th["smooth"]):
-            raise EnvError("config_mismatch: 顶层 smooth 与 thresholds.smooth 不一致")
-        if "pct_window" in th and int(self.p["pct_window"]) != int(th["pct_window"]):
-            raise EnvError("config_mismatch: 顶层 pct_window 与 thresholds.pct_window 不一致")
+        # C-v3.2.9-3：thresholds.smooth/pct_window 是 params_schema 顶层的投影，
+        # 单一真相源 = params_schema，覆盖已在 load_module_yaml 完成（thresholds_json 落最终值）；
+        # 此处不再做一致性校验，两处显式写死但不等由 selfcheck 静态扫描（thresholds_param_conflict）拦截。
 
     def _limit_pct(self, rules, board, is_st, date, realtime):
         if not realtime and board == "main":

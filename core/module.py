@@ -20,11 +20,20 @@ def _resolve_params(params_schema) -> dict:
     """从 params_schema 的 default 值解析出实际 params（供 params_hash 用）。
 
     PR#1 低危：deepcopy 默认值，避免可变 default（list/dict）跨实例别名泄漏。
+
+    C-v3.2.9-3：thresholds 内联 dict 里的 smooth/pct_window 是 params_schema 顶层的投影，
+    单一真相源 = params_schema，加载时用顶层值覆盖 thresholds 同名键（thresholds_json
+    落库的是覆盖后的最终值）。两处显式写死但不等由 selfcheck 静态拦截（thresholds_param_conflict）。
     """
     params = {}
     for key, spec in (params_schema or {}).items():
         if isinstance(spec, dict) and "default" in spec:
             params[key] = copy.deepcopy(spec["default"])
+    thresholds = params.get("thresholds")
+    if isinstance(thresholds, dict):
+        for key in params:
+            if key != "thresholds" and key in thresholds:
+                thresholds[key] = copy.deepcopy(params[key])
     return params
 
 

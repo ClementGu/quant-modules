@@ -430,6 +430,63 @@ def test_run_gate_phase_missing():
             st.close()
 
 
+def test_run_gate_blocked_landing():
+    # C-v3.2.9-2 / §6.5-14：gate 阻断 → sig_combo 0 行 + audit_log combo_gate_blocked + stdout gate_blocked=true
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market(tmp, n=3000)
+        adb = os.path.join(tmp, "analytics.db")
+        # 自定义 combo 目录：gate.allow 不含 "normal"（默认行情 phase=normal）→ 必然阻断
+        combo_dir = os.path.join(tmp, "combos")
+        os.makedirs(combo_dir)
+        with open(os.path.join(combo_dir, "dip_with_gate.yaml"), "w", encoding="utf-8") as f:
+            f.write("""combo_id: dip_with_gate
+gate:
+  from: sentiment.phase
+  allow: [cold, climax]
+nodes:
+  - op: parallel
+    of: [dip]
+output:
+  top_n: 10
+  min_confidence: 0.0
+""")
+        p = _run_py(tmp, db, adb, extra=["--combo-dir", combo_dir])
+        assert p.returncode == 0, p.stderr
+        out = json.loads(p.stdout)
+        combos = {c["combo_id"]: c for c in out["combos"]}
+        dip = combos["dip_with_gate"]
+        assert dip["gate_blocked"] is True
+        assert dip["phase"] == "normal"
+        assert "gate_blocked" not in out["degraded_reasons"]
+
+        conn = sqlite3.connect(adb)
+        n_combo = conn.execute(
+            "SELECT COUNT(*) FROM sig_combo WHERE combo_id='dip_with_gate'").fetchone()[0]
+        rows = conn.execute(
+            "SELECT detail_json FROM audit_log WHERE action='combo_gate_blocked'").fetchall()
+        conn.close()
+        assert n_combo == 0
+        assert len(rows) == 1
+        detail = json.loads(rows[0][0])
+        assert detail["combo_id"] == "dip_with_gate"
+        assert detail["phase"] == "normal"
+        assert detail["allow"] == ["cold", "climax"]
+
+
+def test_audit_log_multi_gate_block_no_pk_collision():
+    # 0002 后 audit_log PK 为自增代理键 id：多 combo 同 tick 阻断（同 ts/actor/action）各自落独立行、不撞 PK
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"), clock=lambda: "2026-12-10T00:00:00+00:00")
+        try:
+            st.write_audit("run", "combo_gate_blocked", "c1", '{"combo_id":"c1"}')
+            st.write_audit("run", "combo_gate_blocked", "c2", '{"combo_id":"c2"}')
+            n = st.conn.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE action='combo_gate_blocked'").fetchone()[0]
+            assert n == 2
+        finally:
+            st.close()
+
+
 def test_allocate_run_id_concurrent():
     import threading
     with tempfile.TemporaryDirectory() as tmp:
@@ -588,20 +645,24 @@ rules:
             pass
 
 
-def test_sentiment_thresholds_consistency():
-    import copy
+def test_sentiment_thresholds_override():
+    # C-v3.2.9-3：单一真相源 = params_schema，加载时覆盖 thresholds 同名键（thresholds_json 落最终值）
     from modules.sentiment.impl import Module
     cfg = load_module_yaml(os.path.join(ROOT, "modules", "sentiment", "module.yaml"))
     assert int(cfg.params["smooth"]) == int(cfg.params["thresholds"]["smooth"])
     assert int(cfg.params["pct_window"]) == int(cfg.params["thresholds"]["pct_window"])
     Module(cfg)  # 默认一致，不抛
-    cfg2 = copy.deepcopy(cfg)
-    cfg2.params["smooth"] = 5
-    try:
-        Module(cfg2)
-        assert False, "顶层 smooth 与 thresholds.smooth 不一致应 EnvError config_mismatch"
-    except EnvError as e:
-        assert "config_mismatch" in str(e)
+
+    # 把 params_schema.smooth 改成 5（thresholds.smooth 仍 3）→ 加载覆盖为 5，不再抛 config_mismatch
+    src = open(os.path.join(ROOT, "modules", "sentiment", "module.yaml"), encoding="utf-8").read()
+    src = src.replace("smooth: {type: int, default: 3}", "smooth: {type: int, default: 5}")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "module.yaml")
+        open(path, "w", encoding="utf-8").write(src)
+        cfg2 = load_module_yaml(path)
+        assert cfg2.params["smooth"] == 5
+        assert cfg2.params["thresholds"]["smooth"] == 5   # 覆盖后最终值
+        Module(cfg2)  # 不再抛 config_mismatch
 
 
 def test_dip_invalid_pullback_band():

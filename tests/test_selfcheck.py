@@ -113,6 +113,32 @@ def test_selfcheck_module_yaml_missing_field():
         assert code == 1
 
 
+def test_selfcheck_thresholds_param_conflict():
+    # C-v3.2.9-3 / §6.5-15：params_schema.smooth 与 thresholds.smooth 显式不等 → exit 2
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        path = os.path.join(tmp, "modules", "sentiment", "module.yaml")
+        src = open(path, encoding="utf-8").read()
+        src = src.replace("smooth: {type: int, default: 3}", "smooth: {type: int, default: 5}")
+        open(path, "w", encoding="utf-8").write(src)
+        code, out, err = _run(tmp)
+        assert code == 2, f"thresholds 冲突应 exit 2，got {code}: {out}{err}"
+        assert "thresholds_param_conflict" in err
+
+
+def test_selfcheck_thresholds_consistent_pass():
+    # 两处一致时正常跑（clean pass 已覆盖 exit 0；此处显式改 pct_window 两处一致验证不误报）
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        path = os.path.join(tmp, "modules", "sentiment", "module.yaml")
+        src = open(path, encoding="utf-8").read()
+        src = src.replace("pct_window: {type: int, default: 20}", "pct_window: {type: int, default: 21}")
+        src = src.replace("      pct_window: 20", "      pct_window: 21")
+        open(path, "w", encoding="utf-8").write(src)
+        code, out, err = _run(tmp)
+        assert code == 0, f"两处一致应 exit 0，got {code}: {out}{err}"
+
+
 def test_selfcheck_field_contract_mismatch():
     with tempfile.TemporaryDirectory() as tmp:
         _copy_repo(tmp)
