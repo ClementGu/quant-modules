@@ -1,0 +1,8 @@
+name: cn_main_gem_default
+version: 1
+boards: [main, gem]
+exclude_st: true
+listed_days_min: 60
+exclude_suspended: true
+kinds: [stock]
+min_amount_cents: null

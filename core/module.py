@@ -1,5 +1,6 @@
-"""模块骨架：ModuleBase / ModuleConfig / module.yaml 加载（详设 v3.1 §3.4）。"""
+"""模块骨架：ModuleBase / ModuleConfig / module.yaml 加载（详设 v3.2.2 §3.4）。"""
 
+import copy
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
@@ -16,12 +17,21 @@ _REQUIRED_FIELDS = [
 
 
 def _resolve_params(params_schema) -> dict:
-    """从 params_schema 的 default 值解析出实际 params（供 params_hash 用）。"""
+    """从 params_schema 的 default 值解析出实际 params（供 params_hash 用）。
+
+    PR#1 低危：deepcopy 默认值，避免可变 default（list/dict）跨实例别名泄漏。
+    """
     params = {}
     for key, spec in (params_schema or {}).items():
         if isinstance(spec, dict) and "default" in spec:
-            params[key] = spec["default"]
+            params[key] = copy.deepcopy(spec["default"])
     return params
+
+
+def _require_str(value, field, path) -> str:
+    if not isinstance(value, str):
+        raise EnvError(f"module.yaml {field} 必须为字符串: {path}")
+    return value
 
 
 def _require_str_list(value, field, path) -> list[str]:
@@ -99,20 +109,20 @@ def load_module_yaml(path) -> ModuleConfig:
 
     try:
         cfg = ModuleConfig(
-            id=data["id"],
-            name=data["name"],
-            category=data["category"],
-            version=data["version"],
-            entry=data["entry"],
+            id=_require_str(data["id"], "id", path),
+            name=_require_str(data["name"], "name", path),
+            category=_require_str(data["category"], "category", path),
+            version=_require_str(data["version"], "version", path),
+            entry=_require_str(data["entry"], "entry", path),
             inputs=_require_str_list(data["inputs"], "inputs", path),
             outputs=_require_str_list(data["outputs"], "outputs", path),
             warmup_days=_require_int(data["warmup_days"], "warmup_days", path),
             cost_ms_budget=_require_int(data["cost_ms_budget"], "cost_ms_budget", path),
             params_schema=_require_dict(data["params_schema"], "params_schema", path),
-            score_calibration=data["score_calibration"],
+            score_calibration=_require_str(data["score_calibration"], "score_calibration", path),
             degradable=_require_bool(data["degradable"], "degradable", path),
-            min_freq=data["min_freq"],
-            on_below_min=data["on_below_min"],
+            min_freq=_require_str(data["min_freq"], "min_freq", path),
+            on_below_min=_require_str(data["on_below_min"], "on_below_min", path),
         )
     except EnvError:
         raise

@@ -1,19 +1,15 @@
-"""AnalyticsStore：analytics.db 唯一写者（详设 v3.1 §3.5 / §8）。"""
+"""AnalyticsStore：analytics.db 唯一写者（详设 v3.2.2 §3.5 / §8）。"""
 
 import hashlib
 import json
 import os
 import sqlite3
 
-from .errors import DataError, EnvError
-from .signal import validate_signal
+from .context import system_now
+from .errors import DataError, EnvError, _wrap_sqlite
+from .signal import canonical_json, validate_signal
 
 _MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "migrations")
-
-
-def canonical_json(obj) -> str:
-    """键按字典序排序、紧凑 JSON（无多余空白，ensure_ascii=True 统一）。"""
-    return json.dumps(obj, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
 
 
 def compute_run_params_hash(modules, combo_hash, data_as_of, limit_rules_hash, code_version) -> str:
@@ -28,19 +24,12 @@ def compute_run_params_hash(modules, combo_hash, data_as_of, limit_rules_hash, c
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 
-def _system_clock() -> str:
-    # 基础设施唯一取时点：schema_history.ts / universe_audit.created_at / audit_log.ts
-    # 均属 §6.3 显式排除的运行标识/时间戳列，与模块确定性无关。
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).isoformat()
-
-
 class AnalyticsStore:
     """analytics.db 唯一写者。__init__ 自动套用 migrations（幂等）。"""
 
     def __init__(self, db_path: str, clock=None):
         self.db_path = db_path
-        self._clock = clock if clock is not None else _system_clock
+        self._clock = clock if clock is not None else system_now
         try:
             self._conn = sqlite3.connect(db_path)
         except sqlite3.Error as e:
@@ -61,7 +50,28 @@ class AnalyticsStore:
 
     # ---- 迁移 ----
 
+    def _check_migration_state(self):
+        """C-v3.2.1：绕过 runner 直接 executescript(0002) 后，audit_log 首列已是 id 代理键
+        但 schema_history 未记录 seq>=2 → 报 migration_state_inconsistent，不得静默通过。"""
+        try:
+            col = self._conn.execute("PRAGMA table_info(audit_log)").fetchone()
+        except sqlite3.OperationalError:
+            return  # audit_log 不存在（0001 尚未跑），正常
+        if col is None or col["name"] != "id" or col["pk"] != 1:
+            return  # 仍是 0001 的复合主键，正常
+        try:
+            max_seq = self._conn.execute("SELECT MAX(seq) FROM schema_history").fetchone()[0]
+        except sqlite3.OperationalError:
+            max_seq = None
+        if max_seq is None or max_seq < 2:
+            raise EnvError(
+                "migration_state_inconsistent: audit_log 首列已是 id 代理键但 "
+                "schema_history.seq < 2，疑似绕过 runner 直接执行了 0002 迁移"
+            )
+
+    @_wrap_sqlite
     def apply_migrations(self):
+        self._check_migration_state()
         try:
             files = sorted(f for f in os.listdir(_MIGRATIONS_DIR) if f.endswith(".sql"))
         except OSError as e:
@@ -93,9 +103,21 @@ class AnalyticsStore:
 
     # ---- 写方法（单事务，失败 rollback）----
 
+    def _validate_degraded_reasons_json(self, degraded_reasons_json):
+        """C-v3.2-10 写侧强校验：①json.loads 能解析；②结果是 list；③元素全 str。否则 DataError。"""
+        try:
+            parsed = json.loads(degraded_reasons_json)
+        except (ValueError, TypeError) as e:
+            raise DataError(f"degraded_json_invalid: {e}") from e
+        if not isinstance(parsed, list) or not all(isinstance(x, str) for x in parsed):
+            raise DataError("degraded_json_invalid: 必须是 JSON 字符串数组")
+        return parsed
+
+    @_wrap_sqlite
     def write_run(self, run_id, code_version, run_params_hash, combo_hash,
                   universe_hash, limit_rules_hash, data_as_of, config_hash,
                   status, degraded_reasons_json, started_at, finished_at):
+        self._validate_degraded_reasons_json(degraded_reasons_json)
         with self._conn:
             self._conn.execute(
                 "INSERT INTO sig_run (run_id, code_version, run_params_hash, combo_hash, "
@@ -107,6 +129,7 @@ class AnalyticsStore:
                  degraded_reasons_json, started_at, finished_at),
             )
 
+    @_wrap_sqlite
     def write_signals(self, run_id, signals) -> None:
         sigs = list(signals)
         failures = []
@@ -127,13 +150,14 @@ class AnalyticsStore:
                 [
                     (run_id, s.module_id, s.params_hash, s.market, s.code, s.date,
                      s.direction, s.score, s.confidence, s.reason, s.ttl_days,
-                     json.dumps(s.tags),
+                     canonical_json(s.tags),
                      s.as_of, s.inputs_hash,
-                     json.dumps(s.trace) if s.trace is not None else None)
+                     canonical_json(s.trace) if s.trace is not None else None)
                     for s in sigs
                 ],
             )
 
+    @_wrap_sqlite
     def write_phase(self, run_id, date, phase, inputs_hash, thresholds_json):
         with self._conn:
             self._conn.execute(
@@ -142,6 +166,7 @@ class AnalyticsStore:
                 (run_id, date, phase, inputs_hash, thresholds_json),
             )
 
+    @_wrap_sqlite
     def write_module_run(self, run_id, module_id, status, cost_ms, min_freq, used_freq, partial):
         with self._conn:
             self._conn.execute(
@@ -150,6 +175,7 @@ class AnalyticsStore:
                 (run_id, module_id, status, cost_ms, min_freq, used_freq, int(partial)),
             )
 
+    @_wrap_sqlite
     def write_combo(self, run_id, combo_id, market, code, date, direction, score, confidence, trace_json):
         with self._conn:
             self._conn.execute(
@@ -158,6 +184,7 @@ class AnalyticsStore:
                 (run_id, combo_id, market, code, date, direction, score, confidence, trace_json),
             )
 
+    @_wrap_sqlite
     def write_universe_audit(self, run_id, rules_hash, data_as_of, pool_hash, pool_count, counts_json):
         with self._conn:
             self._conn.execute(
@@ -166,6 +193,7 @@ class AnalyticsStore:
                 (run_id, rules_hash, data_as_of, pool_hash, pool_count, counts_json, self._clock()),
             )
 
+    @_wrap_sqlite
     def write_universe_pool(self, run_id, pool) -> None:
         with self._conn:
             self._conn.executemany(
@@ -173,9 +201,12 @@ class AnalyticsStore:
                 [(run_id, market, code) for market, code in pool],
             )
 
-    def write_audit(self, actor, action, target, detail_json):
+    @_wrap_sqlite
+    def write_audit(self, actor, action, target, detail_json) -> int:
+        """v3.2（C-v3.2-1）：返回新行自增 id（cursor.lastrowid）。"""
         with self._conn:
-            self._conn.execute(
+            cur = self._conn.execute(
                 "INSERT INTO audit_log (ts, actor, action, target, detail_json) VALUES (?, ?, ?, ?, ?)",
                 (self._clock(), actor, action, target, detail_json),
             )
+        return cur.lastrowid
