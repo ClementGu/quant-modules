@@ -163,21 +163,23 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
     if gate_cfg:
         if not isinstance(gate_cfg, dict) or gate_cfg.get("from") != "sentiment.phase":
             raise DataError(f"invalid_combo_config: gate.from 必须为 sentiment.phase，got {gate_cfg!r}")
-    current = []
+
+    # C-v3.2.8-8：nodes 有序但节点间默认独立（仅 series 显式串联），多 node 输出并集 flatten 汇入 output
+    node_streams = []
     for node in nodes:
         op = node.get("op")
         if op == "parallel":
-            of = node["of"]
-            current = parallel({m: module_signals.get(m, []) for m in of})
+            d = parallel({m: module_signals.get(m, []) for m in node["of"]})
+            node_streams.append([s for v in d.values() for s in v])
         elif op == "union":
-            current = union(*[module_signals.get(m, []) for m in node["of"]])
+            node_streams.append(union(*[module_signals.get(m, []) for m in node["of"]]))
         elif op == "intersect":
-            current = intersect(*[module_signals.get(m, []) for m in node["of"]])
+            node_streams.append(intersect(*[module_signals.get(m, []) for m in node["of"]]))
         elif op == "weighted":
             of = node["of"]
             if not isinstance(of, dict):
                 raise DataError(f"invalid_combo_config: weighted 的 of 必须为 mapping，got {of!r}")
-            current = weighted({m: module_signals.get(m, []) for m in of}, of)
+            node_streams.append(weighted({m: module_signals.get(m, []) for m in of}, of))
         elif op == "series":
             if runners is None or ctx is None:
                 raise DataError("series 算子需要 runners 与 ctx")
@@ -186,16 +188,12 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
                 if m not in runners:
                     raise DataError(f"series 引用了未知模块 {m}")
                 steps.append(runners[m])
-            current = series(steps, ctx)
+            node_streams.append(series(steps, ctx))
         else:
             raise DataError(f"未知算子 {op!r}")
 
-    if isinstance(current, dict):
-        stream = [s for v in current.values() for s in v]
-    else:
-        stream = list(current)
+    stream = [s for st in node_streams for s in st]
 
-    gate_cfg = combo.get("gate")
     if gate_cfg:
         stream = gate(phase, gate_cfg.get("allow", []), stream)
 

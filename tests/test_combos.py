@@ -199,6 +199,20 @@ def test_apply_output_top_n_non_int():
             assert "invalid_top_n" in str(e)
 
 
+def test_run_combo_multi_node_union():
+    # C-v3.2.8-8：多 node 输出并集 flatten 汇入 output（节点间默认独立）
+    combo = {"combo_id": "multi", "gate": None,
+             "nodes": [{"op": "parallel", "of": ["trend"]}, {"op": "union", "of": ["dip"]}],
+             "output": {"top_n": 20, "min_confidence": 0.0}}
+    ms = {
+        "trend": [_sig(code="600000", module_id="trend"), _sig(code="600001", module_id="trend")],
+        "dip": [_sig(code="600001", module_id="dip"), _sig(code="600002", module_id="dip")],
+    }
+    r = run_combo(combo, ms)
+    codes = sorted((s.code, s.module_id) for s in r)
+    assert codes == [("600000", "trend"), ("600001", "dip"), ("600001", "trend"), ("600002", "dip")]
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
