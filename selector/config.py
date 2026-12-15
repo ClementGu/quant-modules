@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from core.errors import DataError, EnvError
+from core.errors import EnvError
 
 # board 合法值全集（仅作校验；筛选选择只来自 cfg.boards，engine 零硬编码）
 _KNOWN_BOARDS = {"main", "gem", "star", "bse"}
@@ -70,7 +70,7 @@ def _require_str_list(value, field, path):
 
 
 def load_config(path) -> SelectorConfig:
-    """加载 selector 配置；缺文件/缺字段/类型错 → EnvError(2)；board 未知值 → DataError(1)。"""
+    """加载 selector 配置；缺文件/缺字段/类型错/值域错 → EnvError(2)。"""
     import yaml
     try:
         with open(path, encoding="utf-8") as f:
@@ -90,10 +90,10 @@ def load_config(path) -> SelectorConfig:
 
     boards = _require_str_list(data["boards"], "boards", path)
 
-    # board 未知值 → DataError(1)（§4.5）
+    # board 未知值 → EnvError(2)（配置值域错，与 listed_days_min<0 统一归 ENV）
     unknown = [b for b in boards if b not in _KNOWN_BOARDS]
     if unknown:
-        raise DataError(f"board 出现未知值: {unknown}（合法 {sorted(_KNOWN_BOARDS)}）")
+        raise EnvError(f"board 出现未知值: {unknown}（合法 {sorted(_KNOWN_BOARDS)}）")
 
     cfg = SelectorConfig(
         name=_require_str(data["name"], "name", path),

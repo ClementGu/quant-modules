@@ -108,12 +108,13 @@ def apply_selector(ctx, cfg: SelectorConfig) -> UniverseResult:
                 continue
         # 6. exclude_suspended：运行日无 bar 是唯一停牌判据（status 退出筛选路径）
         if cfg.exclude_suspended:
-            vol = bar_map.get((a.market, a.code))
-            if vol is None:
+            key = (a.market, a.code)
+            if key not in bar_map:
                 counts["filtered_no_bar"] += 1
                 continue
-            # 6.5 观察不剔除：运行日有 bar 但 volume==0（amount_cents==0 不设观察键）
-            if vol == 0:
+            # 6.5 观察不剔除：运行日有 bar 但 volume==0（amount_cents==0 不设观察键）；
+            # volume=NULL 自然留池（与旧 bars()[0].volume==0 语义一致，不误计 no_bar）
+            if bar_map[key] == 0:
                 counts["observed_zero_volume"] += 1
         pool.append((a.market, a.code))
 

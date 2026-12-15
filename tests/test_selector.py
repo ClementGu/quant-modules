@@ -445,6 +445,54 @@ def test_selector_cli_empty_daily_kline_exit2():
 
 
 
+def test_volume_null_not_filtered():
+    # 缺陷A：运行日 bar 存在但 volume=NULL → 留池，不计 filtered_no_bar 也不计 observed_zero_volume
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "market.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(
+            "CREATE TABLE meta_symbol (market TEXT, code TEXT, name TEXT, board TEXT, is_st INTEGER, list_date TEXT);"
+            "CREATE TABLE symbol_registry (market TEXT, code TEXT, status TEXT, kind TEXT, first_seen TEXT, last_seen TEXT);"
+            "CREATE TABLE daily_kline (market TEXT, code TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL, amount_cents INTEGER);"
+            "CREATE TABLE trade_calendar (date TEXT);"
+        )
+        conn.execute("INSERT INTO trade_calendar VALUES (?)", (RUN_DAY,))
+        conn.execute("INSERT INTO meta_symbol VALUES ('sh','600000','x','main',0,'2026-01-05')")
+        conn.execute("INSERT INTO symbol_registry VALUES ('sh','600000','listed','stock','2026-01-05',?)", (RUN_DAY,))
+        conn.execute("INSERT INTO daily_kline VALUES ('sh','600000',?,1,2,0.5,1.5,NULL,10000)", (RUN_DAY,))
+        conn.commit()
+        conn.close()
+        reader = SqliteMarketReader(db)
+        try:
+            result = apply_selector(_make_ctx(reader), _make_cfg(listed_days_min=0))
+            assert ("sh", "600000") in result.pool
+            assert result.counts["filtered_no_bar"] == 0
+            assert result.counts["observed_zero_volume"] == 0
+        finally:
+            reader.close()
+
+
+def test_config_boards_unknown_env():
+    # 缺陷B：boards 含未知值 → EnvError(2)（配置值域错，与 listed_days_min<0 统一）；CLI 同 exit 2
+    with tempfile.TemporaryDirectory() as tmp:
+        p = _write_cfg_yaml(tmp, {"boards": ["main", "nonsense"]})
+        try:
+            load_config(p)
+            assert False, "boards 未知值应 EnvError(2)"
+        except EnvError as e:
+            assert e.code == ExitCode.ENV
+            assert "board" in str(e)
+
+        db = _make_market_db(tmp)
+        proc = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "scripts", "selector.py"), "--db", db, "--config", p],
+            capture_output=True, text=True, cwd=ROOT,
+        )
+        assert proc.returncode == 2, proc.stderr
+        assert "board" in proc.stderr or "未知" in proc.stderr
+
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
