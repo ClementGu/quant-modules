@@ -105,7 +105,10 @@ class SqliteMarketReader:
 
     @_wrap_sqlite
     def _load_data_as_of(self) -> str:
-        return self._conn.execute("SELECT MAX(date) FROM daily_kline").fetchone()[0]
+        val = self._conn.execute("SELECT MAX(date) FROM daily_kline").fetchone()[0]
+        if val is None:
+            raise EnvError("data_as_of_unavailable: daily_kline 无数据")
+        return val
 
     @property
     def data_as_of(self) -> str:

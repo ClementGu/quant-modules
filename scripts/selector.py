@@ -13,7 +13,7 @@ import sys
 # 使脚本目录外可 import core / selector（python3 scripts/selector.py 直接运行）
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core import EnvError, QuantError, SqliteMarketReader
+from core import QuantError, SqliteMarketReader
 from core.context import Ctx
 from selector.config import load_config
 from selector.engine import apply_selector

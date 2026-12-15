@@ -629,6 +629,30 @@ def test_migration_bypass_detection():
 
 
 
+def test_data_as_of_unavailable_empty_daily_kline():
+    # 缺陷1：daily_kline 空 → data_as_of 抛 EnvError(2) data_as_of_unavailable（非 None/TypeError）
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "market.db")
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "CREATE TABLE daily_kline (market TEXT, code TEXT, date TEXT, open REAL, "
+            "high REAL, low REAL, close REAL, volume REAL, amount_cents INTEGER)"
+        )
+        conn.commit()
+        conn.close()
+        reader = SqliteMarketReader(db)
+        try:
+            try:
+                reader.data_as_of
+                assert False, "空 daily_kline 应抛 EnvError(2)"
+            except EnvError as e:
+                assert e.code == ExitCode.ENV
+                assert "data_as_of_unavailable" in str(e)
+        finally:
+            reader.close()
+
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

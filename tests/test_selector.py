@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import AnalyticsStore, DataError, EnvError, ExitCode, SqliteMarketReader
 from core.context import ATTR_SCHEMA_VERSION, Ctx
-from selector.config import SelectorConfig
+from selector.config import SelectorConfig, load_config
 from selector.engine import apply_selector
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -337,6 +337,112 @@ def test_selector_cli_exit_codes():
             capture_output=True, text=True, cwd=ROOT,
         )
         assert p2.returncode == 2, p2.stderr
+
+
+def _write_cfg_yaml(tmp, overrides=None):
+    import yaml
+    base = {
+        "name": "t", "version": 1, "boards": ["main", "gem"], "exclude_st": True,
+        "listed_days_min": 60, "exclude_suspended": True, "kinds": ["stock"], "min_amount_cents": None,
+    }
+    base.update(overrides or {})
+    p = os.path.join(tmp, "cfg.yaml")
+    with open(p, "w", encoding="utf-8") as f:
+        yaml.safe_dump(base, f, allow_unicode=True, sort_keys=False)
+    return p
+
+
+def test_config_min_amount_cents_unsupported():
+    # 缺陷3：min_amount_cents 非 null → EnvError(2) min_amount_cents_unsupported（fail-closed，不静默）
+    with tempfile.TemporaryDirectory() as tmp:
+        p = _write_cfg_yaml(tmp, {"min_amount_cents": 100000000})
+        try:
+            load_config(p)
+            assert False, "min_amount_cents 非 null 应 EnvError(2)"
+        except EnvError as e:
+            assert e.code == ExitCode.ENV
+            assert "min_amount_cents_unsupported" in str(e)
+
+
+def test_config_listed_days_min_negative_env():
+    # 缺陷4：listed_days_min<0 → EnvError(2)（与 min_amount_cents 统一为配置错误）
+    with tempfile.TemporaryDirectory() as tmp:
+        p = _write_cfg_yaml(tmp, {"listed_days_min": -1})
+        try:
+            load_config(p)
+            assert False, "listed_days_min<0 应 EnvError(2)"
+        except EnvError as e:
+            assert e.code == ExitCode.ENV
+            assert "listed_days_min" in str(e)
+
+
+def test_as_of_not_trading_day_exit2():
+    # 缺陷2：运行日非交易日（周日 2026-12-06）→ EnvError(2) as_of_not_trading_day（非静默空池）
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market_db(tmp)
+        reader = SqliteMarketReader(db)
+        try:
+            try:
+                apply_selector(_make_ctx(reader, "2026-12-06"), _make_cfg(exclude_st=False))
+                assert False, "非交易日 as_of 应 exit 2"
+            except EnvError as e:
+                assert e.code == ExitCode.ENV
+                assert "as_of_not_trading_day" in str(e)
+        finally:
+            reader.close()
+
+
+def test_trade_calendar_empty_exit2():
+    # 缺陷2：trade_calendar 整表空 → EnvError(2) trade_calendar_empty
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "market.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(
+            "CREATE TABLE meta_symbol (market TEXT, code TEXT, name TEXT, board TEXT, is_st INTEGER, list_date TEXT);"
+            "CREATE TABLE symbol_registry (market TEXT, code TEXT, status TEXT, kind TEXT, first_seen TEXT, last_seen TEXT);"
+            "CREATE TABLE daily_kline (market TEXT, code TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL, amount_cents INTEGER);"
+            "CREATE TABLE trade_calendar (date TEXT);"
+        )
+        conn.execute("INSERT INTO meta_symbol VALUES ('sh','600000','x','main',0,'2026-01-05')")
+        conn.execute("INSERT INTO symbol_registry VALUES ('sh','600000','listed','stock','2026-01-05','2026-12-10')")
+        conn.execute("INSERT INTO daily_kline VALUES ('sh','600000','2026-12-10',1,2,0.5,1.5,100,10000)")
+        conn.commit()
+        conn.close()
+        reader = SqliteMarketReader(db)
+        try:
+            try:
+                apply_selector(_make_ctx(reader, None), _make_cfg())
+                assert False, "trade_calendar 空应 exit 2"
+            except EnvError as e:
+                assert e.code == ExitCode.ENV
+                assert "trade_calendar_empty" in str(e)
+        finally:
+            reader.close()
+
+
+def test_selector_cli_empty_daily_kline_exit2():
+    # 缺陷1：daily_kline 空 → CLI exit 2，stderr 带 data_as_of_unavailable 明文（非 TypeError）
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "market.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(
+            "CREATE TABLE meta_symbol (market TEXT, code TEXT, name TEXT, board TEXT, is_st INTEGER, list_date TEXT);"
+            "CREATE TABLE symbol_registry (market TEXT, code TEXT, status TEXT, kind TEXT, first_seen TEXT, last_seen TEXT);"
+            "CREATE TABLE daily_kline (market TEXT, code TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL, amount_cents INTEGER);"
+            "CREATE TABLE trade_calendar (date TEXT);"
+        )
+        conn.execute("INSERT INTO meta_symbol VALUES ('sh','600000','x','main',0,'2026-01-05')")
+        conn.execute("INSERT INTO symbol_registry VALUES ('sh','600000','listed','stock','2026-01-05','2026-12-10')")
+        conn.commit()
+        conn.close()
+        cfg_path = os.path.join(ROOT, "selector", "universe.yaml")
+        p = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "scripts", "selector.py"), "--db", db, "--config", cfg_path],
+            capture_output=True, text=True, cwd=ROOT,
+        )
+        assert p.returncode == 2, p.stderr
+        assert "data_as_of_unavailable" in p.stderr
+
 
 
 def main():

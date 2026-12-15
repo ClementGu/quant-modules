@@ -106,14 +106,12 @@ def load_config(path) -> SelectorConfig:
         min_amount_cents=data.get("min_amount_cents"),
     )
 
+    # 配置校验错误统一为 EnvError(2)（OCR low：同性质配置错不得混用 DATA/ENV）
     if cfg.listed_days_min < 0:
-        raise DataError(f"listed_days_min 必须 >= 0，got {cfg.listed_days_min}")
+        raise EnvError(f"listed_days_min 必须 >= 0，got {cfg.listed_days_min}")
 
-    if cfg.min_amount_cents is not None and (
-        isinstance(cfg.min_amount_cents, bool)
-        or not isinstance(cfg.min_amount_cents, int)
-        or cfg.min_amount_cents < 0
-    ):
-        raise EnvError(f"selector 配置 min_amount_cents 必须为非负整数或 null: {path}")
+    # 首版 min_amount_cents 未启用：非 null 一律 fail-closed，不得静默失效（OCR medium）
+    if cfg.min_amount_cents is not None:
+        raise EnvError("min_amount_cents_unsupported: 首版未启用，必须为 null")
 
     return cfg

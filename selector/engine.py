@@ -1,6 +1,7 @@
 """selector 声明式筛选执行（详设 v3.2.2 §4.3）。"""
 
 import hashlib
+from bisect import bisect_left
 from dataclasses import dataclass
 
 from core.context import ATTR_SCHEMA_VERSION
@@ -60,8 +61,27 @@ def apply_selector(ctx, cfg: SelectorConfig) -> UniverseResult:
         ctx.mark_degraded("status_history_unavailable")
 
     run_day = data_as_of if as_of is None else as_of
+
+    # §4.3 步骤 6 守卫：运行日必须是交易日；否则 fail-closed，不得静默空池（千问 P2-3）
+    if not market.trading_days(run_day, run_day, as_of=as_of):
+        if not market.trading_days("0000-00-00", "9999-99-99", as_of=data_as_of):
+            raise EnvError("trade_calendar_empty: trade_calendar 无任何交易日")
+        raise EnvError(f"as_of_not_trading_day: {run_day} 不是交易日")
+
     counts = {k: 0 for k in _COUNT_KEYS}
     counts["total"] = total
+
+    # N+1 消解（OCR medium）：一次取全量交易日 + 一次取运行日截面，逐项结果不变
+    all_days = None
+    if cfg.listed_days_min > 0:
+        non_null_lds = [a.list_date for a in attrs if a.list_date is not None]
+        min_ld = min(non_null_lds) if non_null_lds else None
+        if min_ld is not None:
+            all_days = market.trading_days(min_ld, run_day, as_of=as_of)
+    bar_map = None
+    if cfg.exclude_suspended:
+        rows = market.cross_section(run_day, ["market", "code", "volume"], as_of=as_of)
+        bar_map = {(r["market"], r["code"]): r["volume"] for r in rows}
 
     pool = []
     for a in attrs:
@@ -82,18 +102,18 @@ def apply_selector(ctx, cfg: SelectorConfig) -> UniverseResult:
             if a.list_date is None:
                 counts["filtered_listed_missing"] += 1
                 continue
-            days = len(market.trading_days(a.list_date, run_day, as_of=as_of))
+            days = len(all_days) - bisect_left(all_days, a.list_date)
             if days < cfg.listed_days_min:
                 counts["filtered_listed"] += 1
                 continue
         # 6. exclude_suspended：运行日无 bar 是唯一停牌判据（status 退出筛选路径）
         if cfg.exclude_suspended:
-            bars = market.bars(a.market, a.code, run_day, run_day, as_of=as_of)
-            if not bars:
+            vol = bar_map.get((a.market, a.code))
+            if vol is None:
                 counts["filtered_no_bar"] += 1
                 continue
             # 6.5 观察不剔除：运行日有 bar 但 volume==0（amount_cents==0 不设观察键）
-            if bars[0].volume == 0:
+            if vol == 0:
                 counts["observed_zero_volume"] += 1
         pool.append((a.market, a.code))
 
