@@ -97,9 +97,12 @@ class AnalyticsStore:
             ).fetchone()
             return row is not None
         except sqlite3.OperationalError as exc:
-            if "no such table" not in str(exc).lower():
-                raise
-            return False
+            msg = str(exc).lower()
+            if "no such table" in msg:
+                return False
+            if "locked" in msg or "disk i/o error" in msg:
+                raise EnvError(f"db_busy: {exc}") from exc
+            raise DataError(f"db_error: {exc}") from exc
 
     # ---- 写方法（单事务，失败 rollback）----
 
@@ -115,17 +118,17 @@ class AnalyticsStore:
 
     @_wrap_sqlite
     def write_run(self, run_id, code_version, run_params_hash, combo_hash,
-                  universe_hash, limit_rules_hash, data_as_of, config_hash,
+                  universe_hash, limit_rules_hash, data_as_of, as_of, config_hash,
                   status, degraded_reasons_json, started_at, finished_at):
         self._validate_degraded_reasons_json(degraded_reasons_json)
         with self._conn:
             self._conn.execute(
                 "INSERT INTO sig_run (run_id, code_version, run_params_hash, combo_hash, "
-                "universe_hash, limit_rules_hash, data_as_of, config_hash, status, "
+                "universe_hash, limit_rules_hash, data_as_of, as_of, config_hash, status, "
                 "degraded_reasons_json, started_at, finished_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (run_id, code_version, run_params_hash, combo_hash, universe_hash,
-                 limit_rules_hash, data_as_of, config_hash, status,
+                 limit_rules_hash, data_as_of, as_of, config_hash, status,
                  degraded_reasons_json, started_at, finished_at),
             )
 
@@ -210,3 +213,61 @@ class AnalyticsStore:
                 (self._clock(), actor, action, target, detail_json),
             )
         return cur.lastrowid
+
+    # ---- 调度器辅助（seq 分配 / gate 读 phase / 孤儿清理，详设 v3.2.6 §6.1）----
+
+    @_wrap_sqlite
+    def allocate_run_id(self, as_of: str) -> str:
+        """§6.1 步骤 3.3 / §6.3：BEGIN IMMEDIATE + 3000ms 超时，seq = 同 as_of MAX+1。
+
+        run_id = f"{as_of}-{seq:04d}"。锁冲突（database is locked）→ 等 3000ms 仍超时 →
+        EnvError(2) lock_timeout（不静默排队、不无限重试）。用独立连接 + timeout=3.0。
+        """
+        conn = sqlite3.connect(self.db_path, timeout=3.0)
+        try:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower():
+                    raise EnvError(f"lock_timeout: {e}")
+                raise
+            try:
+                row = conn.execute(
+                    "SELECT MAX(CAST(substr(run_id, ?) AS INTEGER)) FROM sig_run WHERE run_id LIKE ?",
+                    (len(as_of) + 2, as_of + "-%"),
+                ).fetchone()
+                seq = (row[0] or 0) + 1
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            return f"{as_of}-{seq:04d}"
+        finally:
+            conn.close()
+
+    @_wrap_sqlite
+    def read_phase(self, run_id: str, date: str) -> str:
+        """§5 gate 读表：SELECT phase FROM sig_phase WHERE run_id=? AND date=?。
+
+        无 sig_phase 行 → EnvError(2) gate_phase_missing（不是静默阻断，C-v3.2.4-2）。
+        """
+        row = self._conn.execute(
+            "SELECT phase FROM sig_phase WHERE run_id=? AND date=?", (run_id, date)
+        ).fetchone()
+        if row is None:
+            raise EnvError(f"gate_phase_missing: sig_phase 无 run_id={run_id} date={date} 的行")
+        return row["phase"]
+
+    @_wrap_sqlite
+    def cleanup_orphans(self) -> int:
+        """§6.1 步骤 0：清理「有 sig_phase / module_run 但无 sig_run」的孤儿行，返回删除行数。"""
+        with self._conn:
+            cur = self._conn.execute(
+                "DELETE FROM sig_phase WHERE run_id NOT IN (SELECT run_id FROM sig_run)"
+            )
+            n1 = cur.rowcount
+            cur = self._conn.execute(
+                "DELETE FROM module_run WHERE run_id NOT IN (SELECT run_id FROM sig_run)"
+            )
+            n2 = cur.rowcount
+        return n1 + n2

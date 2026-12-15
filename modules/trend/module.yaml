@@ -1,0 +1,18 @@
+id: trend
+name: 趋势突破
+category: technical
+version: 1.0.0
+entry: run
+inputs: [daily_kline, meta_symbol, symbol_registry]
+outputs: [Signal]
+warmup_days: 124
+cost_ms_budget: 800
+params_schema:
+  ma: {type: array, items: int, default: [5, 10, 20, 60]}
+  breakout_n: {type: int, default: 60}
+  vol_ratio_min: {type: number, default: 1.0}
+  max_pct_from_ma20: {type: number, default: 0.12}
+score_calibration: pct_rank
+degradable: false
+min_freq: 1d
+on_below_min: disable

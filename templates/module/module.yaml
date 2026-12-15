@@ -1,0 +1,14 @@
+id: {{MODULE_ID}}
+name: {{MODULE_NAME}}
+category: {{CATEGORY}}
+version: 1.0.0
+entry: run
+inputs: [daily_kline, meta_symbol, symbol_registry]
+outputs: [Signal]
+warmup_days: {{WARMUP_DAYS}}
+cost_ms_budget: 800
+params_schema: {}
+score_calibration: pct_rank
+degradable: false
+min_freq: 1d
+on_below_min: disable

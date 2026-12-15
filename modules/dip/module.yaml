@@ -1,0 +1,18 @@
+id: dip
+name: 强势回踩低吸
+category: dip
+version: 1.0.0
+entry: run
+inputs: [daily_kline, meta_symbol, symbol_registry]
+outputs: [Signal]
+warmup_days: 20
+cost_ms_budget: 800
+params_schema:
+  rise_min: {type: number, default: 0.15}
+  pullback_band: {type: array, default: [0.02, 0.06]}
+  vol_ratio_max: {type: number, default: 0.8}
+  ma_ref: {type: int, default: 10}
+score_calibration: pct_rank
+degradable: false
+min_freq: 1d
+on_below_min: disable

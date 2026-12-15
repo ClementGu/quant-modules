@@ -1,0 +1,189 @@
+"""combos 六算子 DSL（详设 v3.2.6 §5 / 协议 v2.8 §8）。"""
+
+from collections import defaultdict
+from dataclasses import replace
+
+from core.context import Ctx
+from core.errors import DataError
+from core.signal import Signal
+
+
+def _resolve_direction(directions) -> str:
+    """冲突裁决：方向冲突（long vs short）→ observe；同向 → 主流；无方向 → observe。"""
+    non_obs = [d for d in directions if d != "observe"]
+    if "long" in non_obs and "short" in non_obs:
+        return "observe"
+    if non_obs:
+        return non_obs[0]
+    return "observe"
+
+
+def _raw_score(s: Signal) -> float:
+    """从模块信号的 trace 取 raw_score；缺省回退到 norm_score（=score）。"""
+    if s.trace:
+        t = s.trace[0]
+        if isinstance(t, dict) and "raw_score" in t:
+            return float(t["raw_score"])
+    return float(s.score)
+
+
+def parallel(modules) -> dict[str, list[Signal]]:
+    """并联：独立并行，各自产出，互不影响。返回 dict[module_id, list[Signal]]。"""
+    return {k: list(v) for k, v in modules.items()}
+
+
+def union(*streams) -> list[Signal]:
+    """并集：多路 list[Signal] 合并；同 (market,code,date) 多 module 各自独立保留（不合并）。"""
+    return [s for stream in streams for s in stream]
+
+
+def intersect(*streams) -> list[Signal]:
+    """交集：同 (market,code,date) 至少两路都出信号才保留（§5.3 同票字段）。"""
+    groups = defaultdict(list)
+    for i, stream in enumerate(streams):
+        for s in stream:
+            groups[(s.market, s.code, s.date)].append((i, s))
+
+    out = []
+    for key, items in groups.items():
+        src = {i for i, _ in items}
+        if len(src) < 2:
+            continue
+        sigs = [s for _, s in items]
+        module_ids = "+".join(sorted({s.module_id for s in sigs}))
+        merged_trace = []
+        for s in sigs:
+            if s.trace:
+                merged_trace.extend(s.trace)
+        out.append(Signal(
+            market=key[0], code=key[1], date=key[2],
+            direction=_resolve_direction([s.direction for s in sigs]),
+            score=max(s.score for s in sigs),
+            confidence=max(s.confidence for s in sigs),
+            reason=f"intersect:{module_ids}",
+            module_id=module_ids,
+            params_hash="combo",
+            ttl_days=1,
+            tags=[],
+            trace=merged_trace,
+        ))
+    return out
+
+
+def weighted(streams, weights) -> list[Signal]:
+    """加权：Σ(w_i×norm_i)/Σw_i 合成单信号；Σw_i==0 → DataError empty_weight。"""
+    total_w = sum(float(weights.get(k, 0.0)) for k in streams)
+    if total_w == 0:
+        raise DataError("empty_weight: Σw_i == 0")
+    groups = defaultdict(list)
+    for module_id, stream in streams.items():
+        w = float(weights.get(module_id, 0.0))
+        for s in stream:
+            groups[(s.market, s.code, s.date)].append((module_id, s, w))
+
+    out = []
+    for key, items in groups.items():
+        score = sum(w * s.score for _, s, w in items) / total_w
+        confidence = sum(w * s.confidence for _, s, w in items) / total_w
+        module_ids = "+".join(sorted({m for m, _, _ in items}))
+        trace = [
+            {
+                "module_id": m,
+                "raw_score": _raw_score(s),
+                "norm_score": s.score,
+                "weight": w,
+                "contribution": w * s.score / total_w,
+            }
+            for m, s, w in items
+        ]
+        out.append(Signal(
+            market=key[0], code=key[1], date=key[2],
+            direction=_resolve_direction([s.direction for _, s, _ in items]),
+            score=score,
+            confidence=confidence,
+            reason=f"weighted:{module_ids}",
+            module_id=module_ids,
+            params_hash="combo",
+            ttl_days=1,
+            tags=[],
+            trace=trace,
+        ))
+    return out
+
+
+def gate(phase, allow, stream) -> list[Signal]:
+    """门控：phase ∈ allow → 原样放行；否则阻断 → 空（run 记 gate_blocked）。"""
+    if phase in allow:
+        return list(stream)
+    return []
+
+
+def series(steps, inputs: Ctx) -> list[Signal]:
+    """串联：A 输出 (market,code) 集合作为 B 的输入候选（子 Ctx）。前级无输出→后级不跑。"""
+    ctx = inputs
+    for i, step in enumerate(steps):
+        out = step(ctx)
+        if i == len(steps) - 1:
+            return list(out)
+        codes = sorted({(s.market, s.code) for s in out})
+        if not codes:
+            return []
+        ctx = replace(ctx, universe=codes)
+    return []
+
+
+def apply_output(stream, output_cfg) -> list[Signal]:
+    """§5.4：confidence≥min_confidence 过滤 → score↓ → 同分 (market,code)↑ → 取前 top_n。"""
+    top_n = output_cfg.get("top_n")
+    min_confidence = output_cfg.get("min_confidence", 0.0)
+    if top_n is not None and int(top_n) <= 0:
+        raise DataError(f"invalid_top_n: top_n={top_n} 必须 > 0")
+    kept = [s for s in stream if s.confidence >= min_confidence]
+    kept.sort(key=lambda s: (-s.score, s.market, s.code))
+    if top_n is not None:
+        kept = kept[: int(top_n)]
+    return kept
+
+
+def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list[Signal]:
+    """执行一条 combo：nodes 有序执行 → flatten → gate（若有）→ output。
+
+    - module_signals: dict[module_id, list[Signal]]（已算好的模块信号）。
+    - phase: gate 的 phase 字符串（由调度器经 sig_phase 表读取；无 gate 则 None）。
+    - runners/ctx: series 需要（dict[module_id, callable(ctx)->list[Signal]] + 初始 ctx）。
+    """
+    nodes = combo.get("nodes") or []
+    current = []
+    for node in nodes:
+        op = node.get("op")
+        if op == "parallel":
+            of = node["of"]
+            current = parallel({m: module_signals.get(m, []) for m in of})
+        elif op == "union":
+            current = union(*[module_signals.get(m, []) for m in node["of"]])
+        elif op == "intersect":
+            current = intersect(*[module_signals.get(m, []) for m in node["of"]])
+        elif op == "weighted":
+            current = weighted({m: module_signals.get(m, []) for m in node["of"]}, node["of"])
+        elif op == "series":
+            if runners is None or ctx is None:
+                raise DataError("series 算子需要 runners 与 ctx")
+            steps = []
+            for m in node["steps"]:
+                if m not in runners:
+                    raise DataError(f"series 引用了未知模块 {m}")
+                steps.append(runners[m])
+            current = series(steps, ctx)
+        else:
+            raise DataError(f"未知算子 {op!r}")
+
+    if isinstance(current, dict):
+        stream = [s for v in current.values() for s in v]
+    else:
+        stream = list(current)
+
+    gate_cfg = combo.get("gate")
+    if gate_cfg:
+        stream = gate(phase, gate_cfg.get("allow", []), stream)
+
+    return apply_output(stream, combo.get("output") or {})

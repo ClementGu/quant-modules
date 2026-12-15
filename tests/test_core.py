@@ -328,8 +328,8 @@ def test_migration_applied_missing_table_and_reraises():
             try:
                 st._migration_applied("x")
                 assert False, "非缺表错误应重新抛出"
-            except sqlite3.OperationalError:
-                pass
+            except QuantError:
+                pass   # §3.6（C-v3.2-7）：非缺表 sqlite 错误映射为 QuantError，不再裸抛 sqlite3.OperationalError
         finally:
             st.close()
 
@@ -537,13 +537,13 @@ def test_write_run_degraded_json_validation():
         try:
             for bad in ("NOT-JSON", "{}", "[1,2]"):
                 try:
-                    st.write_run("r_bad", "v1", "ph", "ch", "uh", "lh", "2026-12-10", "cf", "ok", bad, "s", "f")
+                    st.write_run("r_bad", "v1", "ph", "ch", "uh", "lh", "2026-12-10", "2026-12-10", "cf", "ok", bad, "s", "f")
                     assert False, f"degraded_reasons_json={bad!r} 应被拒"
                 except DataError as e:
                     assert "degraded_json_invalid" in str(e)
             assert st.conn.execute("SELECT COUNT(*) FROM sig_run").fetchone()[0] == 0
-            st.write_run("r_ok", "v1", "ph", "ch", "uh", "lh", "2026-12-10", "cf", "ok", "[]", "s", "f")
-            st.write_run("r_ok2", "v1", "ph", "ch", "uh", "lh", "2026-12-10", "cf", "degraded", '["calendar_missing"]', "s", "f")
+            st.write_run("r_ok", "v1", "ph", "ch", "uh", "lh", "2026-12-10", "2026-12-10", "cf", "ok", "[]", "s", "f")
+            st.write_run("r_ok2", "v1", "ph", "ch", "uh", "lh", "2026-12-10", "2026-12-10", "cf", "degraded", '["calendar_missing"]', "s", "f")
             assert st.conn.execute("SELECT COUNT(*) FROM sig_run").fetchone()[0] == 2
         finally:
             st.close()
@@ -598,8 +598,9 @@ def test_migration_0002_rebuild_audit_log():
             idx = {r["name"] for r in st.conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
             assert "idx_audit_log_ts_actor_action" in idx
             seqs = [r["seq"] for r in st.conn.execute("SELECT seq FROM schema_history ORDER BY seq")]
-            assert seqs == [1, 2]
+            assert seqs == [1, 2, 3]   # 0001 预置 + 0002 + 0003（本单新增）
             assert seqs.count(2) == 1
+            assert seqs.count(3) == 1
         finally:
             st.close()
 

@@ -1,0 +1,399 @@
+"""run.py 调度器 + limit_rules + sentiment 验收测试（详设 v3.2.6 §6.5 / 协议 v2.8 §11）。"""
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from datetime import date, timedelta
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core import AnalyticsStore, EnvError, SqliteMarketReader
+from core.context import Ctx
+from core.limit_rules import limit_rules_hash, load_limit_rules, resolve_limit_pct
+from core.module import load_module_yaml
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RUN_DATE = "2026-12-10"
+
+RULES_YAML = """version: 1
+rules:
+  - board: main
+    is_st: false
+    limit_pct: 0.10
+    effective_from: "1990-12-19"
+  - board: main
+    is_st: true
+    limit_pct: 0.05
+    effective_from: "1990-12-19"
+    effective_to: "2026-07-05"
+  - board: main
+    is_st: true
+    limit_pct: 0.10
+    effective_from: "2026-07-06"
+  - board: gem
+    is_st: null
+    limit_pct: 0.20
+    effective_from: "2020-08-24"
+  - board: star
+    is_st: null
+    limit_pct: 0.20
+    effective_from: "2019-07-22"
+  - board: bse
+    is_st: null
+    limit_pct: 0.30
+    effective_from: "2021-11-15"
+"""
+
+
+def _weekdays(start, n):
+    d = date.fromisoformat(start)
+    out = []
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
+
+
+def _write_limit_rules(tmp):
+    path = os.path.join(tmp, "limit_rules.yaml")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(RULES_YAML)
+    return path
+
+
+def _write_selector_config(tmp):
+    path = os.path.join(tmp, "selector.yaml")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("""name: test
+version: 1
+boards: [main]
+exclude_st: false
+listed_days_min: 0
+exclude_suspended: false
+kinds: [stock]
+min_amount_cents: null
+""")
+    return path
+
+
+def _make_market(tmp, n=3000, calendar=True, run_date=RUN_DATE):
+    db = os.path.join(tmp, "market.db")
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE meta_symbol (market TEXT, code TEXT, name TEXT, board TEXT, is_st INTEGER, list_date TEXT);"
+        "CREATE TABLE symbol_registry (market TEXT, code TEXT, status TEXT, kind TEXT, first_seen TEXT, last_seen TEXT);"
+        "CREATE TABLE daily_kline (market TEXT, code TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL, amount_cents INTEGER);"
+        "CREATE TABLE trade_calendar (date TEXT);"
+    )
+    if calendar:
+        for d in _weekdays("2026-11-02", 30) + [run_date]:
+            conn.execute("INSERT OR IGNORE INTO trade_calendar VALUES (?)", (d,))
+    for i in range(n):
+        code = f"{600000 + i:06d}"
+        conn.execute("INSERT INTO meta_symbol VALUES ('sh',?,?, 'main', 0, '2020-01-02')", (code, code))
+        conn.execute("INSERT INTO symbol_registry VALUES ('sh',?, 'listed', 'stock', '2020-01-02', ?)", (code, run_date))
+        conn.execute("INSERT INTO daily_kline VALUES ('sh',?,?, 10, 10.1, 9.9, 10, 100, 100000)", (code, run_date))
+    conn.commit()
+    conn.close()
+    return db
+
+
+def _run_py(tmp, db, adb, extra=None):
+    sel = _write_selector_config(tmp)
+    rules = _write_limit_rules(tmp)
+    cmd = [sys.executable, os.path.join(ROOT, "scripts", "run.py"),
+           "--market-db", db, "--analytics-db", adb, "--date", RUN_DATE,
+           "--selector-config", sel, "--limit-rules", rules]
+    if extra:
+        cmd += extra
+    return subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT)
+
+
+# ---------------- AnalyticsStore 调度器辅助方法 ----------------
+
+def test_allocate_run_id_seq():
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"))
+        try:
+            r1 = st.allocate_run_id(RUN_DATE)
+            assert r1 == f"{RUN_DATE}-0001"
+            # seq 基于「已落库 run 的 MAX+1」：落库后同 as_of 递增，不同 as_of 从 1 起
+            st.write_run(r1, "v", "ph", "ch", "uh", "lh", RUN_DATE, RUN_DATE, "cf", "ok", "[]", "s", "f")
+            assert st.allocate_run_id(RUN_DATE) == f"{RUN_DATE}-0002"
+            assert st.allocate_run_id("2026-12-11") == "2026-12-11-0001"
+        finally:
+            st.close()
+
+
+def test_read_phase_missing_gate_error():
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"))
+        try:
+            try:
+                st.read_phase("r", RUN_DATE)
+                assert False, "无 sig_phase 行应 EnvError gate_phase_missing"
+            except EnvError as e:
+                assert e.code == 2 and "gate_phase_missing" in str(e)
+        finally:
+            st.close()
+
+
+def test_read_phase_ok():
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"))
+        try:
+            st.write_phase("r", RUN_DATE, "normal", "ih", "{}")
+            assert st.read_phase("r", RUN_DATE) == "normal"
+        finally:
+            st.close()
+
+
+def test_cleanup_orphans():
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"))
+        try:
+            st.write_phase("orphan", RUN_DATE, "normal", "ih", "{}")
+            st.write_module_run("orphan", "sentiment", "ok", 1, "1d", "1d", 0)
+            n = st.cleanup_orphans()
+            assert n == 2
+            assert st.cleanup_orphans() == 0
+        finally:
+            st.close()
+
+
+# ---------------- limit_rules ----------------
+
+def test_limit_rules_hash_file_bytes():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = _write_limit_rules(tmp)
+        raw = open(p, "rb").read()
+        assert limit_rules_hash(raw) == limit_rules_hash(raw)
+        assert len(limit_rules_hash(raw)) == 64
+
+
+def test_resolve_limit_pct_effective_from():
+    data = load_limit_rules(_write_limit_rules(tempfile.mkdtemp()))
+    rules = data["rules"]
+    # 主板 ST：< 2026-07-06 取 5%，>= 2026-07-06 取 10%
+    assert resolve_limit_pct(rules, "main", True, "2026-07-05") == 0.05
+    assert resolve_limit_pct(rules, "main", True, "2026-07-06") == 0.10
+    # 主板非 ST：恒 10%
+    assert resolve_limit_pct(rules, "main", False, "2024-01-01") == 0.10
+    # gem/star/bse 不因 is_st 变档
+    assert resolve_limit_pct(rules, "gem", True, "2026-01-01") == 0.20
+    assert resolve_limit_pct(rules, "star", False, "2026-01-01") == 0.20
+    assert resolve_limit_pct(rules, "bse", True, "2026-01-01") == 0.30
+
+
+# ---------------- sentiment 五阶段 ----------------
+
+def _sentiment_module():
+    cfg = load_module_yaml(os.path.join(ROOT, "modules", "sentiment", "module.yaml"))
+    from modules.sentiment.impl import Module
+    return Module(cfg)
+
+
+def _stage(mod, limit_up, advance, zhaban, max_board, prev=None):
+    i = 19
+    q = {
+        "limit_up": limit_up,
+        "advance": advance,
+        "zhaban": zhaban,
+        "max_board": max_board,
+    }
+    return mod._determine_stage(i, q, 20, mod.config.params["thresholds"], prev)
+
+
+def test_sentiment_five_stages():
+    mod = _sentiment_module()
+    n = 20
+    # climax: lu_pct=1.0, adv_pct=1.0, zhaban>=0.40
+    assert _stage(mod, [1]*19 + [100], [0.1]*19 + [1.0], [0.5]*n, [0]*n) == "climax"
+    # ferment: lu_pct=1.0, max_board>=3, adv_pct=0.6（<0.80 不触发 climax）, zhaban=0
+    assert _stage(mod, [1]*19 + [10], [0.9]*8 + [0.5]*12, [0.0]*n, [3]*n) == "ferment"
+    # cold: lu_pct<=0.20, adv_pct<=0.25
+    assert _stage(mod, [10]*16 + [1]*4, [0.9]*15 + [0.1]*5, [0.0]*n, [0]*n) == "cold"
+    # recede: prev=climax, lu drop>=30%（平滑后）, zhaban>=0.35
+    assert _stage(mod, [1]*18 + [100, 60], [0.9]*8 + [0.5]*12, [0.4]*n, [0]*n, prev="climax") == "recede"
+    # normal: 其余
+    assert _stage(mod, [10]*10 + [5]*10, [0.9]*10 + [0.3]*10, [0.1]*n, [0]*n) == "normal"
+
+
+def _small_market(tmp, board="main", run_date=RUN_DATE):
+    db = os.path.join(tmp, "market.db")
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE meta_symbol (market TEXT, code TEXT, name TEXT, board TEXT, is_st INTEGER, list_date TEXT);"
+        "CREATE TABLE symbol_registry (market TEXT, code TEXT, status TEXT, kind TEXT, first_seen TEXT, last_seen TEXT);"
+        "CREATE TABLE daily_kline (market TEXT, code TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL, amount_cents INTEGER);"
+        "CREATE TABLE trade_calendar (date TEXT);"
+    )
+    days = _weekdays("2026-11-02", 30)
+    for d in days + [run_date]:
+        conn.execute("INSERT OR IGNORE INTO trade_calendar VALUES (?)", (d,))
+    for market, code in (("sh", "600000"), ("sh", "600001"), ("sh", "600002")):
+        conn.execute("INSERT INTO meta_symbol VALUES (?,?,?,?,0,'2020-01-02')", (market, code, code, board))
+        conn.execute("INSERT INTO symbol_registry VALUES (?,?, 'listed', 'stock', '2020-01-02', ?)", (market, code, run_date))
+        for i, d in enumerate(days + [run_date]):
+            c = 10.0 + 0.01 * i
+            conn.execute("INSERT INTO daily_kline VALUES (?,?,?,?,?,?,?,?,?)",
+                         (market, code, d, c, c * 1.05, c * 0.99, c, 100.0, 100000))
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_sentiment_backtest_st_approximated():
+    # as_of < data_as_of（历史回溯）→ 主板票按 10% 近似，degraded 含 limit_pct_st_approximated
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _small_market(tmp)
+        rules = load_limit_rules(_write_limit_rules(tmp))["rules"]
+        cfg = load_module_yaml(os.path.join(ROOT, "modules", "sentiment", "module.yaml"))
+        from modules.sentiment.impl import Module
+        reader = SqliteMarketReader(db)
+        try:
+            ctx = Ctx(date="2026-11-20", as_of="2026-11-20", freq="1d", clock="",
+                      market=reader, universe=[("sh", "600000"), ("sh", "600001"), ("sh", "600002")],
+                      params={"limit_pct_by_board": rules}, logger=None, cache=None)
+            Module(cfg).run(ctx)
+            assert "limit_pct_st_approximated" in ctx.degraded_reasons
+        finally:
+            reader.close()
+
+
+# ---------------- run.py 端到端 ----------------
+
+def test_run_dq_fail_exit1():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market(tmp, n=10)  # < 3000 → DQ-1 失败 exit 1
+        adb = os.path.join(tmp, "analytics.db")
+        p = _run_py(tmp, db, adb)
+        assert p.returncode == 1, p.stderr
+        assert "DQ-1" in p.stderr
+
+
+def test_run_limit_rules_missing_exit2():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market(tmp, n=3000)
+        adb = os.path.join(tmp, "analytics.db")
+        sel = _write_selector_config(tmp)
+        p = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "scripts", "run.py"),
+             "--market-db", db, "--analytics-db", adb, "--date", RUN_DATE,
+             "--selector-config", sel, "--limit-rules", os.path.join(tmp, "nope.yaml")],
+            capture_output=True, text=True, cwd=ROOT)
+        assert p.returncode == 2, p.stderr
+        assert "limit_rules.yaml" in p.stderr
+
+
+def test_run_determinism_and_run_id():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market(tmp, n=3000)
+        adb = os.path.join(tmp, "analytics.db")
+        p1 = _run_py(tmp, db, adb)
+        assert p1.returncode == 0, p1.stderr
+        out1 = json.loads(p1.stdout)
+        assert out1["run_id"].startswith(f"{RUN_DATE}-")
+
+        p2 = _run_py(tmp, db, adb)
+        assert p2.returncode == 0, p2.stderr
+        out2 = json.loads(p2.stdout)
+
+        assert out1["run_id"] != out2["run_id"]
+        assert out1["as_of"] == out2["as_of"] == RUN_DATE
+        assert out1["data_as_of"] == out2["data_as_of"] == RUN_DATE
+
+        conn = sqlite3.connect(adb)
+        cols = "run_params_hash, universe_hash, limit_rules_hash, as_of, combo_hash"
+        r1 = conn.execute(f"SELECT {cols} FROM sig_run WHERE run_id=?", (out1["run_id"],)).fetchone()
+        r2 = conn.execute(f"SELECT {cols} FROM sig_run WHERE run_id=?", (out2["run_id"],)).fetchone()
+        conn.close()
+        assert r1 == r2, "同五元组且同 --date 且同 as_of 重跑 run 复现键必须一致"
+
+
+def test_run_calendar_empty_degraded():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market(tmp, n=3000, calendar=False)
+        adb = os.path.join(tmp, "analytics.db")
+        p = _run_py(tmp, db, adb)
+        assert p.returncode == 0, p.stderr
+        out = json.loads(p.stdout)
+        assert out["status"] == "degraded"
+        assert "calendar_missing" in out["degraded_reasons"]
+
+
+def test_run_orphan_cleanup_end_to_end():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market(tmp, n=3000)
+        adb = os.path.join(tmp, "analytics.db")
+        # 预造孤儿
+        st = AnalyticsStore(adb)
+        st.write_phase("orphan", RUN_DATE, "normal", "ih", "{}")
+        st.write_module_run("orphan", "sentiment", "ok", 1, "1d", "1d", 0)
+        st.close()
+
+        p = _run_py(tmp, db, adb)
+        assert p.returncode == 0, p.stderr
+
+        st = AnalyticsStore(adb)
+        try:
+            orphan_phase = st.conn.execute("SELECT COUNT(*) FROM sig_phase WHERE run_id='orphan'").fetchone()[0]
+            assert orphan_phase == 0
+            audit = st.conn.execute(
+                "SELECT detail_json FROM audit_log WHERE action='orphan_cleanup'").fetchone()
+            assert audit is not None
+            detail = json.loads(audit["detail_json"])
+            assert detail.get("rows") == 2
+        finally:
+            st.close()
+
+
+def test_run_gate_phase_missing():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market(tmp, n=3000)
+        adb = os.path.join(tmp, "analytics.db")
+        p = _run_py(tmp, db, adb)
+        assert p.returncode == 0, p.stderr
+        run_id = json.loads(p.stdout)["run_id"]
+
+        conn = sqlite3.connect(adb)
+        conn.execute("DELETE FROM sig_phase WHERE run_id=?", (run_id,))
+        conn.commit()
+        conn.close()
+
+        st = AnalyticsStore(adb)
+        try:
+            try:
+                st.read_phase(run_id, RUN_DATE)
+                assert False, "删 sig_phase 行后 gate 读表应 EnvError gate_phase_missing"
+            except EnvError as e:
+                assert e.code == 2 and "gate_phase_missing" in str(e)
+        finally:
+            st.close()
+
+
+def main():
+    import traceback
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    failed = 0
+    for fn in tests:
+        try:
+            fn()
+            print(f"PASS {fn.__name__}")
+        except Exception:
+            failed += 1
+            print(f"FAIL {fn.__name__}")
+            traceback.print_exc()
+    total = len(tests)
+    print(f"{total - failed}/{total} PASS")
+    if failed:
+        sys.exit(1)
+    print("ALL PASS")
+
+
+if __name__ == "__main__":
+    main()
