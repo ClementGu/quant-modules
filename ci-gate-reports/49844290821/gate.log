@@ -1,0 +1,96 @@
+▸ base=main
+open-code-review v1.14.3 (f6379f71) linux/amd64
+built at: 2026-11-24T08:10:10Z
+https://github.com/alibaba/open-code-review
+▸ 判定脚本来自 origin/main
+▸ provider=deepseek model=deepseek-reasoner（key 由环境变量注入）
+▸ mode=review --from origin/main
+[ocr] 3 file(s) changed, reviewing 2 in /home/runner/work/quant-modules/quant-modules
+[ocr] Skipping requirements.txt — filtered by path/extension rules
+[ocr] Filtered 1 file(s) by include/exclude rules
+[ocr] estimated cost: ~2 file(s), est. 37K input + 11K output ≈ 48K total tokens (rough; agent tool-use inflates this — actual reported after run)
+[ocr] token budget: 14.0M (dispatch stops once exceeded)
+[ocr] Skipping LLM grouping for 2 file(s), 45 changed line(s) — reviewing as one group
+[ocr] Skipping plan phase for group ".github/workflows/tests.yml,tests/run_core.sh" (2 file(s), max 38 lines, total 45 lines)
+[ocr]   ▶ file_read file_path=tests/run_core.sh
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=.github/workflows
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=.github/workflows/code-review.yml
+[ocr]   ✔ file_read (5ms)
+[ocr]   ▶ file_read file_path=.github/workflows/code-review-merge.yml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=requirements.txt
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=requirements.txt
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[tests/ scripts/] search_text=git
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[tests/] search_text=rev-parse
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=tests/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search search_text=code_version|subprocess|git init|repo use_perl_regexp=true file_patterns=[tests/]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=80 file_path=tests/test_run.py start_line=1
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_read end_line=60 file_path=tests/test_selfcheck.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=200 file_path=tests/test_run.py start_line=150
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_read file_path=tests/test_run.py start_line=325 end_line=360
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[tests/] search_text=import pytest
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[tests/] search_text=__main__
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[scripts/merge-approved.py] search_text=check|status|conclusion use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read file_path=tests/run_core.sh
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=.github/workflows/tests.yml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=requirements.txt
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=requirements.txt
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[tests/] search_text=run_core
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=tests/test_
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search file_patterns=[tests/] search_text=import 
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=.github/workflows
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search file_patterns=[.github/] search_text=concurrency
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=.github/workflows/code-review-merge.yml
+[ocr]   ✔ file_read (5ms)
+[ocr]   ▶ file_read file_path=.github/workflows/code-review.yml
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ code_search search_text=run_core.sh
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[scripts/ tests/] search_text=rev-parse
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr] Results written to ocr-report.json
+────────────────────────────────────────────────────────
+status=complete  files_reviewed=2  comments=6
+severity: low=4, medium=2
+tokens=386152  elapsed=1m6s
+
+✓ 通过：2 个文件审过，critical,high 级别 0 条。
+  注意口径：这只说明「ocr 没报严重问题」，不等于代码合格——
+  官方承认其大 PR 召回低于通用 agent，是拿召回换精度。
+verdict=pass
+coverage=2
+blocked=0
+────────────────────────────────────────────────────────
+门禁结论：exit 0
