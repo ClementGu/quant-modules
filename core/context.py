@@ -71,6 +71,7 @@ class MarketReader(Protocol):
     def bars(self, market, code, start, end, freq="1d", as_of=None) -> list[Bar]: ...
     def cross_section(self, date, fields, freq="1d", as_of=None) -> list[dict]: ...
     def trading_days(self, start, end, as_of=None) -> list[str]: ...
+    def daily_dates(self, start, end, as_of=None) -> list[str]: ...
     def meta(self, market, code) -> Meta | None: ...
     def universe_attributes(self, as_of=None) -> list[SymbolAttr]: ...
 
@@ -163,6 +164,16 @@ class SqliteMarketReader:
     def trading_days(self, start, end, as_of=None) -> list[str]:
         cap = self._cap(as_of)
         sql = "SELECT date FROM trade_calendar WHERE date>=? AND date<=? AND date<=? ORDER BY date"
+        return [r["date"] for r in self._conn.execute(sql, (start, end, cap)).fetchall()]
+
+    @_wrap_sqlite
+    def daily_dates(self, start, end, as_of=None) -> list[str]:
+        """daily_kline 实际出现过的日期（降级日历，协议 v2.8 §4 F1-4 / §7.3）。
+
+        trade_calendar 空时，run.py 用它作降级日历；只返回 ≤ as_of 的日期。
+        """
+        cap = self._cap(as_of)
+        sql = "SELECT DISTINCT date FROM daily_kline WHERE date>=? AND date<=? AND date<=? ORDER BY date"
         return [r["date"] for r in self._conn.execute(sql, (start, end, cap)).fetchall()]
 
     @_wrap_sqlite

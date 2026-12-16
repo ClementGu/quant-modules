@@ -1,0 +1,8 @@
+combo_id: trend_only
+gate: null
+nodes:
+  - op: parallel
+    of: [trend]
+output:
+  top_n: 20
+  min_confidence: 0.0

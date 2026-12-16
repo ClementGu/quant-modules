@@ -1,0 +1,41 @@
+id: sentiment
+name: 情绪周期
+category: sentiment
+version: 1.0.0
+entry: run
+inputs: [daily_kline, meta_symbol, trade_calendar, universe]
+outputs: [phase]
+warmup_days: 24
+cost_ms_budget: 800
+params_schema:
+  pct_window: {type: int, default: 20}
+  smooth: {type: int, default: 3}
+  limit_pct_by_board: {type: ref, source: limit_rules.yaml}
+  limit_tolerance: {type: number, default: 0.005}
+  thresholds:
+    type: object
+    default:
+      smooth: 3
+      pct_window: 20
+      stage_rules:
+        climax:
+          limit_up_pct_rank_min: 0.85
+          zhaban_rate_min: 0.40
+          advance_pct_rank_min: 0.80
+        recede:
+          prev_stage_in: [climax, ferment]
+          limit_up_drop_ratio: 0.30
+          zhaban_rate_min: 0.35
+        ferment:
+          limit_up_pct_rank_min: 0.70
+          max_board_min: 3
+          advance_pct_rank_min: 0.50
+        cold:
+          limit_up_pct_rank_max: 0.20
+          advance_pct_rank_max: 0.25
+        normal:
+          default: true
+score_calibration: none
+degradable: true
+min_freq: 1d
+on_below_min: observe
