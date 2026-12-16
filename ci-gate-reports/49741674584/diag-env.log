@@ -6,7 +6,7 @@ ls: cannot access '': No such file or directory
 --- head -3 target ---
 head: error reading '/home/runner/work/quant-modules/quant-modules': Is a directory
 --- ocr --version ---
-/home/runner/work/_temp/ac4aa938-d220-447f-8d56-94512e0cf2a6.sh: line 17: ocr: command not found
+/home/runner/work/_temp/07f5abb9-8cbd-49cb-b433-987973e6edb1.sh: line 17: ocr: command not found
 rc=127
 --- npm ls -g ---
 /opt/hostedtoolcache/node/22.23.5/x64/lib
