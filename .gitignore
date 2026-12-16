@@ -5,3 +5,7 @@ __pycache__/
 *.db-shm
 ocr-report.json
 gate.log
+.pytest_cache/
+.venv/
+venv/
+*.db-journal

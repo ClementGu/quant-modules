@@ -1,5 +1,6 @@
 """run.py 调度器 + limit_rules + sentiment 验收测试（详设 v3.2.6 §6.5 / 协议 v2.8 §11）。"""
 
+import copy
 import json
 import os
 import sqlite3
@@ -10,7 +11,7 @@ from datetime import date, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core import AnalyticsStore, EnvError, SqliteMarketReader
+from core import AnalyticsStore, DataError, EnvError, SqliteMarketReader
 from core.context import Ctx
 from core.limit_rules import limit_rules_hash, load_limit_rules, resolve_limit_pct
 from core.module import load_module_yaml
@@ -677,6 +678,182 @@ def test_dip_invalid_pullback_band():
         assert False, "pullback_band 两端相等应 DataError invalid_param"
     except DataError as e:
         assert "invalid_param" in str(e)
+
+
+def test_dip_param_guards():
+    """门禁提示：vol_ratio_max 作除数 / ma_ref 作窗口，须在 init 时拒绝非正值。"""
+    from modules.dip.impl import Module
+    cfg = load_module_yaml(os.path.join(ROOT, "modules", "dip", "module.yaml"))
+    for key, bad in (("vol_ratio_max", 0), ("vol_ratio_max", -1), ("ma_ref", 0), ("ma_ref", -3)):
+        c = copy.deepcopy(cfg)
+        c.params[key] = bad
+        try:
+            Module(c)
+            assert False, f"{key}={bad!r} 应 DataError invalid_param"
+        except DataError as e:
+            assert "invalid_param" in str(e)
+
+
+# ---------------- C-v3.2.10-1 run_seq 租约：cleanup_orphans 不得删在跑 run ----------------
+
+def _lease_state(st, run_id):
+    as_of, seq = run_id.rsplit("-", 1)
+    return st._conn.execute(
+        "SELECT state, lease_until FROM run_seq WHERE as_of=? AND seq=?", (as_of, int(seq))
+    ).fetchone()
+
+
+def test_cleanup_orphans_keeps_inflight_rows_with_lease():
+    """门禁 high 回归：run A 在 3.5 已落 sig_phase/module_run、5 未写 sig_run；并发 run B 到步骤 0
+    调 cleanup_orphans —— A 的行必须保留（A 持 open 租约）。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"))
+        try:
+            run_a = st.allocate_run_id(RUN_DATE)  # step 3.3 占位即持租约
+            assert run_a == f"{RUN_DATE}-0001"
+            st.write_phase(run_a, RUN_DATE, "normal", "ih", "{}")       # step 3.5
+            st.write_module_run(run_a, "sentiment", "ok", 1, "1d", "1d", 0)
+            assert st.cleanup_orphans() == 0                            # 并发 run B 的 step 0
+            assert st._conn.execute("SELECT COUNT(*) FROM sig_phase WHERE run_id=?", (run_a,)).fetchone()[0] == 1
+            assert st._conn.execute("SELECT COUNT(*) FROM module_run WHERE run_id=?", (run_a,)).fetchone()[0] == 1
+            # 完成：write_run_bundle 同事务关租约，行因 sig_run 存在而保留
+            st.write_run_bundle(run_a, "v1", "rph", "ch", "uh", "lh", RUN_DATE, RUN_DATE, "cfg",
+                                "ok", "[]", "t0", "t1", [], [], [], "ph", 0, "{}", [])
+            assert _lease_state(st, run_a)[0] == "closed"
+            assert st.cleanup_orphans() == 0
+            assert st._conn.execute("SELECT COUNT(*) FROM sig_phase WHERE run_id=?", (run_a,)).fetchone()[0] == 1
+        finally:
+            st.close()
+
+
+def test_cleanup_orphans_removes_expired_lease_rows():
+    """R3-C 兜底：硬崩溃的 run 租约过期后，其残留行仍须被清（不能因租约模型而永不清理）。"""
+    t0 = "2026-12-10T00:00:00+00:00"
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"), clock=lambda: t0)
+        try:
+            run_a = st.allocate_run_id(RUN_DATE)
+            st.write_phase(run_a, RUN_DATE, "normal", "ih", "{}")
+            st.write_module_run(run_a, "sentiment", "ok", 1, "1d", "1d", 0)
+            # 时间推进越过租约（默认 1800s）
+            st._clock = lambda: "2026-12-10T01:00:00+00:00"
+            assert st.cleanup_orphans() == 2
+            assert _lease_state(st, run_a)[0] == "closed"
+        finally:
+            st.close()
+
+
+def test_abandon_run_removes_inflight_rows_and_closes_lease():
+    """run.py 在 3.5 之后失败 → abandon_run 立即删本 run 行并关租约（不等过期）。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st = AnalyticsStore(os.path.join(tmp, "analytics.db"))
+        try:
+            run_a = st.allocate_run_id(RUN_DATE)
+            st.write_phase(run_a, RUN_DATE, "normal", "ih", "{}")
+            st.write_module_run(run_a, "sentiment", "ok", 1, "1d", "1d", 0)
+            assert st.abandon_run(run_a, RUN_DATE) == 2
+            assert st._conn.execute("SELECT COUNT(*) FROM sig_phase WHERE run_id=?", (run_a,)).fetchone()[0] == 0
+            assert _lease_state(st, run_a)[0] == "closed"
+            assert st.abandon_run(run_a, RUN_DATE) == 0  # 幂等
+        finally:
+            st.close()
+
+
+def test_run_failure_after_3_5_leaves_no_orphans():
+    """端到端：run.py 在 3.5 之后（4b combo 校验失败）→ 行被 abandon、租约关闭、sig_run 无该 run。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market(tmp, n=3000)
+        adb = os.path.join(tmp, "analytics.db")
+        bad_combo = os.path.join(tmp, "bad_combos")
+        os.makedirs(bad_combo)
+        with open(os.path.join(bad_combo, "bad.yaml"), "w", encoding="utf-8") as f:
+            f.write("combo_id: bad\nnodes:\n  - op: intersect\n    of: [trend]\n")  # intersect 单模块 → DataError
+        p = _run_py(tmp, db, adb, extra=["--combo-dir", bad_combo])
+        assert p.returncode == 1 and "invalid_combo_config" in p.stderr, (p.returncode, p.stderr)  # DataError→1
+        st = AnalyticsStore(adb)
+        try:
+            n_sig_run = st._conn.execute("SELECT COUNT(*) FROM sig_run WHERE run_id LIKE ?", (RUN_DATE + "-%",)).fetchone()[0]
+            n_phase = st._conn.execute("SELECT COUNT(*) FROM sig_phase WHERE run_id LIKE ?", (RUN_DATE + "-%",)).fetchone()[0]
+            n_open = st._conn.execute("SELECT COUNT(*) FROM run_seq WHERE state='open'").fetchone()[0]
+            n_seq = st._conn.execute("SELECT COUNT(*) FROM run_seq WHERE as_of=?", (RUN_DATE,)).fetchone()[0]
+            assert n_seq == 1, "run_id 已分配（证明失败发生在 3.3 之后）"
+            assert n_sig_run == 0 and n_phase == 0 and n_open == 0, (n_sig_run, n_phase, n_open)
+        finally:
+            st.close()
+
+
+# ---------------- 门禁提示：sentiment 分位窗口不足 / limit_rules 日期归一·重复·tie-break ----------------
+
+def test_sentiment_pct_window_insufficient_not_climax():
+    """i==0 单元素窗口原本 pct_rank 恒 1.0 → climax 假命中；窗口不足时三条分位规则均不判。"""
+    mod = _sentiment_module()
+    n = 20
+    q = {"limit_up": [100] * n, "advance": [1.0] * n, "zhaban": [0.5] * n, "max_board": [5] * n}
+    # 同样数据、窗口满 → climax；pct_ready=False → 不以分位命中（zhaban 0.5≥0.35 走 recede 需 prev=climax，故 normal）
+    assert mod._determine_stage(19, q, 20, mod.config.params["thresholds"], None, True) == "climax"
+    assert mod._determine_stage(19, q, 20, mod.config.params["thresholds"], None, False) == "normal"
+    assert mod._determine_stage(0, q, 20, mod.config.params["thresholds"], None, True) == "normal"
+
+
+def test_sentiment_pct_window_insufficient_degraded():
+    """交易日不足 pct_window 根 → mark_degraded("pct_window_insufficient")，不静默。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _small_market(tmp)
+        conn = sqlite3.connect(db)
+        keep = [r[0] for r in conn.execute("SELECT DISTINCT date FROM daily_kline ORDER BY date DESC LIMIT 10")]
+        conn.executemany("DELETE FROM trade_calendar WHERE date=?", [(d,) for d in
+                         [r[0] for r in conn.execute("SELECT date FROM trade_calendar")] if d not in keep])
+        conn.executemany("DELETE FROM daily_kline WHERE date=?", [(d,) for d in
+                         [r[0] for r in conn.execute("SELECT DISTINCT date FROM daily_kline")] if d not in keep])
+        conn.commit()
+        conn.close()
+        rules = load_limit_rules(_write_limit_rules(tmp))["rules"]
+        cfg = load_module_yaml(os.path.join(ROOT, "modules", "sentiment", "module.yaml"))
+        from modules.sentiment.impl import Module
+        reader = SqliteMarketReader(db)
+        try:
+            ctx = Ctx(date=RUN_DATE, as_of=RUN_DATE, freq="1d", clock="", market=reader,
+                      universe=[("sh", "600000"), ("sh", "600001"), ("sh", "600002")],
+                      params={"limit_pct_by_board": rules}, logger=None, cache=None)
+            Module(cfg).run(ctx)
+            assert "pct_window_insufficient" in ctx.degraded_reasons
+        finally:
+            reader.close()
+
+
+def test_limit_rules_unquoted_date_normalized():
+    """yaml 隐式解析出的 datetime.date 必须归一为字符串，否则与 str date 比较失效（永命中旧档）。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "limit_rules.yaml")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("version: t\nrules:\n"
+                    "  - board: main\n    is_st: false\n    effective_from: 2020-01-01\n    limit_pct: 0.10\n"
+                    "  - board: main\n    is_st: false\n    effective_from: 2026-07-01\n    limit_pct: 0.20\n")
+        rules = load_limit_rules(path)["rules"]
+        assert all(isinstance(r["effective_from"], str) for r in rules)
+        assert resolve_limit_pct(rules, "main", False, "2026-12-10") == 0.20
+        assert resolve_limit_pct(rules, "main", False, "2026-01-10") == 0.10
+
+
+def test_limit_rules_duplicate_rejected_and_tie_break_deterministic():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "limit_rules.yaml")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("version: t\nrules:\n"
+                    "  - board: main\n    effective_from: 2020-01-01\n    limit_pct: 0.10\n"
+                    "  - board: main\n    effective_from: 2020-01-01\n    limit_pct: 0.20\n")
+        try:
+            load_limit_rules(path)
+            assert False, "同 (board,is_st,effective_from) 重复应 EnvError"
+        except EnvError as e:
+            assert "重复" in str(e)
+    # tie-break：同 effective_from 下 is_st 精确匹配优先于通配，与书写顺序无关
+    a = [{"board": "main", "is_st": None, "effective_from": "2020-01-01", "limit_pct": 0.10},
+         {"board": "main", "is_st": True, "effective_from": "2020-01-01", "limit_pct": 0.05}]
+    b = list(reversed(a))
+    assert resolve_limit_pct(a, "main", True, "2026-12-10") == 0.05
+    assert resolve_limit_pct(b, "main", True, "2026-12-10") == 0.05
+    assert resolve_limit_pct(a, "main", False, "2026-12-10") == 0.10
 
 
 def main():

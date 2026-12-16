@@ -210,6 +210,18 @@ def test_selfcheck_syntax_error_blocked():
         assert "语法错误" in out
 
 
+def test_selfcheck_module_yaml_not_dict():
+    """module.yaml 顶层非 dict（list/标量）→ selfcheck 须由 schema 检查报错退出 1，而非 AttributeError 崩溃。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        for content in ("- a\n- b\n", "just-a-string\n"):
+            path = os.path.join(tmp, "modules", "trend", "module.yaml")
+            open(path, "w", encoding="utf-8").write(content)
+            code, out, err = _run(tmp)
+            assert code == 1, (content, out, err)
+            assert "Traceback" not in err and "AttributeError" not in err, err
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

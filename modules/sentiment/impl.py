@@ -120,20 +120,23 @@ class Module:
             "advance": advance_ratio,
         }
 
-    def _determine_stage(self, i, smooth_q, pct_window, thresholds, prev_stage):
+    def _determine_stage(self, i, smooth_q, pct_window, thresholds, prev_stage, pct_ready=True):
         sr = thresholds["stage_rules"]
         lu = smooth_q["limit_up"]
         adv = smooth_q["advance"]
         zh = smooth_q["zhaban"][i]
         mb = smooth_q["max_board"][i]
 
+        # 门禁提示（medium）：窗口不足 pct_window 根时分位无统计意义（i==0 时单元素窗口 pct_rank 恒 1.0
+        # → climax 假命中）。窗口不满 → 三条依赖分位的规则（climax/ferment/cold）一律不判，只余 recede/normal。
         lu_win = lu[max(0, i - pct_window + 1):i + 1]
         adv_win = adv[max(0, i - pct_window + 1):i + 1]
-        lu_pct = _pct_rank(lu[i], lu_win)
-        adv_pct = _pct_rank(adv[i], adv_win)
+        full = pct_ready and len(lu_win) >= pct_window and len(adv_win) >= pct_window
+        lu_pct = _pct_rank(lu[i], lu_win) if full else None
+        adv_pct = _pct_rank(adv[i], adv_win) if full else None
 
         # 1. climax
-        if (lu_pct >= sr["climax"]["limit_up_pct_rank_min"]
+        if (full and lu_pct >= sr["climax"]["limit_up_pct_rank_min"]
                 and zh >= sr["climax"]["zhaban_rate_min"]
                 and adv_pct >= sr["climax"]["advance_pct_rank_min"]):
             return "climax"
@@ -145,12 +148,12 @@ class Module:
                 if drop >= r["limit_up_drop_ratio"] and zh >= r["zhaban_rate_min"]:
                     return "recede"
         # 3. ferment
-        if (lu_pct >= sr["ferment"]["limit_up_pct_rank_min"]
+        if (full and lu_pct >= sr["ferment"]["limit_up_pct_rank_min"]
                 and mb >= sr["ferment"]["max_board_min"]
                 and adv_pct >= sr["ferment"]["advance_pct_rank_min"]):
             return "ferment"
         # 4. cold
-        if (lu_pct <= sr["cold"]["limit_up_pct_rank_max"]
+        if (full and lu_pct <= sr["cold"]["limit_up_pct_rank_max"]
                 and adv_pct <= sr["cold"]["advance_pct_rank_max"]):
             return "cold"
         # 5. normal（default）
@@ -176,7 +179,7 @@ class Module:
 
         days = ctx.market.trading_days("0001-01-01", ctx.date, as_of=ctx.as_of)
         need = pct_window + smooth
-        window_days = days[-need:] if len(days) >= smooth else days
+        window_days = days[-need:]  # 不足 need 根时自然全取（原 `if len(days) >= smooth` 两分支等价，属无操作分支）
         # 首日 prev_close 需要多取 window_days[0] 的前一交易日作为 lookback，避免首日 idx==0 被跳过 → 恒 0
         if len(days) > len(window_days):
             lookback_start = days[len(days) - len(window_days) - 1]
@@ -206,10 +209,15 @@ class Module:
 
         smooth_q = {k: _sma_series(v, smooth) for k, v in quantities.items()}
 
+        # 分位窗口是否满 pct_window 根（统计前提）；不满 → 显式降级，不静默用短窗口分位
+        pct_ready = len(window_days) >= pct_window
+        if window_days and not pct_ready:
+            ctx.mark_degraded("pct_window_insufficient")
+
         stages = []
         for i in range(len(window_days)):
             prev = stages[i - 1] if i > 0 else None
-            stages.append(self._determine_stage(i, smooth_q, pct_window, thresholds, prev))
+            stages.append(self._determine_stage(i, smooth_q, pct_window, thresholds, prev, pct_ready))
 
         phase = stages[-1] if stages else "normal"
         return SentimentResult(

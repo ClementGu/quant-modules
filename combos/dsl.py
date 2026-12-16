@@ -2,10 +2,15 @@
 
 from collections import defaultdict
 from dataclasses import replace
+import math
 
 from core.context import Ctx
 from core.errors import DataError
 from core.signal import Signal
+
+
+def _is_number(x) -> bool:
+    return not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x)
 
 
 def _resolve_direction(directions) -> str:
@@ -71,7 +76,13 @@ def intersect(*streams) -> list[Signal]:
 
 
 def weighted(streams, weights) -> list[Signal]:
-    """加权：Σ(w_i×norm_i)/Σw_i 合成单信号；Σw_i==0 → DataError empty_weight。"""
+    """加权：Σ(w_i×norm_i)/Σw_i 合成单信号；Σw_i==0 → DataError empty_weight。
+
+    权重须为有限非负实数（bool/字符串/NaN/负数 → DataError invalid_weight），不静默 float()。
+    """
+    for m, w in weights.items():
+        if not _is_number(w) or w < 0:
+            raise DataError(f"invalid_weight: weighted.of[{m!r}]={w!r} 须为有限非负数")
     total_w = sum(float(weights.get(k, 0.0)) for k in streams)
     if total_w == 0:
         raise DataError("empty_weight: Σw_i == 0")
@@ -139,6 +150,11 @@ def apply_output(stream, output_cfg) -> list[Signal]:
     """§5.4：confidence≥min_confidence 过滤 → score↓ → 同分 (market,code)↑ → 取前 top_n。"""
     top_n = output_cfg.get("top_n")
     min_confidence = output_cfg.get("min_confidence", 0.0)
+    if min_confidence is None:  # 键存在但为 null → 视同默认 0.0
+        min_confidence = 0.0
+    if not _is_number(min_confidence) or not (0.0 <= min_confidence <= 1.0):
+        raise DataError(
+            f"invalid_min_confidence: min_confidence={min_confidence!r} 须为 [0,1] 内的数值")
     if top_n is not None:
         if isinstance(top_n, bool) or not isinstance(top_n, int):
             raise DataError(f"invalid_top_n: top_n={top_n!r} 必须为整数")
@@ -185,6 +201,14 @@ def _merge_tickets(stream) -> list[Signal]:
     return out
 
 
+def _module_list(node, key) -> list[str]:
+    """节点 `of` / `steps` 必须是非空字符串数组（非 list / 含非 str → DataError invalid_combo_config）。"""
+    v = node.get(key)
+    if not isinstance(v, list) or not v or not all(isinstance(x, str) for x in v):
+        raise DataError(f"invalid_combo_config: {key} 必须为非空字符串数组，got {v!r}")
+    return list(v)
+
+
 def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list[Signal]:
     """执行一条 combo：nodes 有序执行 → flatten → gate（若有）→ output。
 
@@ -192,7 +216,6 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
     - phase: gate 的 phase 字符串（由调度器经 sig_phase 表读取；无 gate 则 None）。
     - runners/ctx: series 需要（dict[module_id, callable(ctx)->list[Signal]] + 初始 ctx）。
     """
-    nodes = combo.get("nodes") or []
     gate_cfg = combo.get("gate")
     if gate_cfg:
         if not isinstance(gate_cfg, dict) or gate_cfg.get("from") != "sentiment.phase":
@@ -202,42 +225,41 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
             raise DataError(f"invalid_combo_config: gate.allow 必须为字符串数组，got {allow!r}")
 
     # C-v3.2.8-8：nodes 有序但节点间默认独立（仅 series 显式串联），多 node 输出并集 flatten 汇入 output
+    nodes = combo.get("nodes") or []
+    if not isinstance(nodes, list):
+        raise DataError(f"invalid_combo_config: nodes 必须为列表，got {nodes!r}")
     node_streams = []
     for node in nodes:
-        op = node.get("op")
+        if not isinstance(node, dict) or not isinstance(node.get("op"), str):
+            raise DataError(f"invalid_combo_config: node 必须为含字符串 op 的 mapping，got {node!r}")
+        op = node["op"]
+        of = _module_list(node, "of") if op != "series" else None
+        steps = _module_list(node, "steps") if op == "series" else None
+        for m in (of or steps):
+            if m not in module_signals and m not in (runners or {}):
+                raise DataError(f"unknown_module: {m}")
         if op == "parallel":
-            for m in node["of"]:
-                if m not in module_signals:
-                    raise DataError(f"unknown_module: {m}")
-            d = parallel({m: module_signals[m] for m in node["of"]})
+            d = parallel({m: module_signals[m] for m in of})
             node_streams.append([s for v in d.values() for s in v])
         elif op == "union":
-            for m in node["of"]:
-                if m not in module_signals:
-                    raise DataError(f"unknown_module: {m}")
-            node_streams.append(union(*[module_signals[m] for m in node["of"]]))
+            node_streams.append(union(*[module_signals[m] for m in of]))
         elif op == "intersect":
-            for m in node["of"]:
-                if m not in module_signals:
-                    raise DataError(f"unknown_module: {m}")
-            node_streams.append(intersect(*[module_signals[m] for m in node["of"]]))
+            # 至少两路**不同**模块：of: [trend] 恒空、of: [trend, trend] 实为单路——均属配置错误，fail-closed
+            if len(set(of)) < 2:
+                raise DataError(f"invalid_combo_config: intersect.of 至少两路不同模块，got {of!r}")
+            node_streams.append(intersect(*[module_signals[m] for m in of]))
         elif op == "weighted":
-            of = node["of"]
-            if not isinstance(of, dict):
-                raise DataError(f"invalid_combo_config: weighted 的 of 必须为 mapping，got {of!r}")
-            for m in of:
+            wof = node.get("of")
+            if not isinstance(wof, dict):
+                raise DataError(f"invalid_combo_config: weighted 的 of 必须为 mapping，got {wof!r}")
+            for m in wof:
                 if m not in module_signals:
                     raise DataError(f"unknown_module: {m}")
-            node_streams.append(weighted({m: module_signals[m] for m in of}, of))
+            node_streams.append(weighted({m: module_signals[m] for m in wof}, wof))
         elif op == "series":
             if runners is None or ctx is None:
                 raise DataError("series 算子需要 runners 与 ctx")
-            steps = []
-            for m in node["steps"]:
-                if m not in runners:
-                    raise DataError(f"unknown_module: {m}")
-                steps.append(runners[m])
-            node_streams.append(series(steps, ctx))
+            node_streams.append(series([runners[m] for m in steps], ctx))
         else:
             raise DataError(f"未知算子 {op!r}")
 

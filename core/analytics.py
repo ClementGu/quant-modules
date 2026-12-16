@@ -11,6 +11,17 @@ from .signal import canonical_json, validate_signal
 
 _MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "migrations")
 
+# C-v3.2.10-1：run_id 租约时长（秒）。run 从 3.3 分配到 5 落库之间，其 sig_phase/module_run 行
+# 已提交但 sig_run 尚未落——并发 run 的 cleanup_orphans 必须靠「租约未过期」判定其在跑，不得删。
+# [推断] 取值依据：三模块 cost_ms_budget 合计 2.4s，selector/DQ 为秒级；1800s ≈ 750× 预算，
+# 仅硬崩溃（kill -9 / 断电）才会等租约过期后由下一次启动清理；正常失败走 abandon_run 立即释放。
+RUN_LEASE_SECONDS = 1800
+
+
+def format_run_id(as_of: str, seq: int) -> str:
+    """§6.3 run_id 唯一格式化入口：f"{as_of}-{seq:04d}"（allocate / lease 反查 / cleanup 共用）。"""
+    return f"{as_of}-{seq:04d}"
+
 
 def compute_run_params_hash(modules, combo_hash, data_as_of, limit_rules_hash, code_version) -> str:
     """run 级复现键（§3.5 算式，写死）。modules: dict[module_id -> params_hash]。"""
@@ -27,9 +38,10 @@ def compute_run_params_hash(modules, combo_hash, data_as_of, limit_rules_hash, c
 class AnalyticsStore:
     """analytics.db 唯一写者。__init__ 自动套用 migrations（幂等）。"""
 
-    def __init__(self, db_path: str, clock=None):
+    def __init__(self, db_path: str, clock=None, lease_seconds: int = RUN_LEASE_SECONDS):
         self.db_path = db_path
         self._clock = clock if clock is not None else system_now
+        self._lease_seconds = int(lease_seconds)
         try:
             self._conn = sqlite3.connect(db_path)
         except sqlite3.Error as e:
@@ -196,6 +208,22 @@ class AnalyticsStore:
                 "INSERT INTO universe_pool (run_id, market, code) VALUES (?, ?, ?)",
                 [(run_id, market, code) for market, code in pool],
             )
+            # C-v3.2.10-1：sig_run 落库即 run 结束，同一事务内关闭租约
+            self._close_lease(self._conn, run_id, as_of)
+
+    @staticmethod
+    def _close_lease(conn, run_id: str, as_of: str) -> None:
+        """关闭 run_id 对应的 run_seq 租约（state='closed'）。run_id 格式非 as_of-NNNN 时静默跳过。"""
+        try:
+            seq = int(run_id[len(as_of) + 1:])
+        except (ValueError, TypeError):
+            return
+        if not run_id.startswith(as_of + "-"):
+            return
+        conn.execute(
+            "UPDATE run_seq SET state='closed' WHERE as_of=? AND seq=? AND state='open'",
+            (as_of, seq),
+        )
 
     @_wrap_sqlite
     def write_signals(self, run_id, signals) -> None:
@@ -308,9 +336,13 @@ class AnalyticsStore:
                         (len(as_of) + 2, as_of + "-%"),
                     ).fetchone()[0]
                     seq = max(rseq or 0, sseq or 0) + 1
-                    conn.execute("INSERT INTO run_seq (as_of, seq) VALUES (?, ?)", (as_of, seq))
+                    # C-v3.2.10-1：占位即持租约（state='open' + lease_until），供 cleanup_orphans 活跃判定
+                    conn.execute(
+                        "INSERT INTO run_seq (as_of, seq, state, lease_until) VALUES (?, ?, 'open', ?)",
+                        (as_of, seq, self._lease_until()),
+                    )
                     conn.execute("COMMIT")
-                    return f"{as_of}-{seq:04d}"
+                    return format_run_id(as_of, seq)
                 except sqlite3.IntegrityError:
                     conn.execute("ROLLBACK")
                     continue
@@ -336,14 +368,63 @@ class AnalyticsStore:
 
     @_wrap_sqlite
     def cleanup_orphans(self) -> int:
-        """§6.1 步骤 0：清理「有 sig_phase / module_run 但无 sig_run」的孤儿行，返回删除行数。"""
+        """§6.1 步骤 0：清理「有 sig_phase / module_run 但无 sig_run」且**不在跑**的孤儿行，返回删除行数。
+
+        C-v3.2.10-1（门禁 high）：本 run 在 3.5 先落 sig_phase/module_run、5 才写 sig_run，
+        并发 run 到步骤 0 时不能把在跑 run 的行当孤儿删。活跃判定 = run_seq 租约：
+          - run_id 在 sig_run → 已完成，不删；
+          - run_id 在 run_seq 且 state='open' 且 lease_until > now → 在跑，不删；
+          - 其余（无 sig_run 且无有效租约：0004 期旧占位 / 租约已过期的硬崩溃 / 手工预造）→ 删。
+        同时把已过期（lease_until <= now）或 run_id 已落 sig_run 的 open 租约置 closed。
+        """
+        now = self._clock()
         with self._conn:
-            cur = self._conn.execute(
-                "DELETE FROM sig_phase WHERE run_id NOT IN (SELECT run_id FROM sig_run)"
-            )
-            n1 = cur.rowcount
-            cur = self._conn.execute(
-                "DELETE FROM module_run WHERE run_id NOT IN (SELECT run_id FROM sig_run)"
-            )
-            n2 = cur.rowcount
+            active = {
+                format_run_id(r["as_of"], r["seq"])
+                for r in self._conn.execute(
+                    "SELECT as_of, seq FROM run_seq WHERE state='open' AND lease_until > ?", (now,)
+                )
+            }
+            placeholders = ",".join("?" for _ in active) or "''"
+            n1 = self._conn.execute(
+                "DELETE FROM sig_phase WHERE run_id NOT IN (SELECT run_id FROM sig_run) "
+                f"AND run_id NOT IN ({placeholders})",
+                tuple(active),
+            ).rowcount
+            n2 = self._conn.execute(
+                "DELETE FROM module_run WHERE run_id NOT IN (SELECT run_id FROM sig_run) "
+                f"AND run_id NOT IN ({placeholders})",
+                tuple(active),
+            ).rowcount
+            for r in self._conn.execute("SELECT as_of, seq, lease_until FROM run_seq WHERE state='open'").fetchall():
+                rid = format_run_id(r["as_of"], r["seq"])
+                finished = self._conn.execute("SELECT 1 FROM sig_run WHERE run_id=?", (rid,)).fetchone()
+                if finished or (r["lease_until"] is not None and r["lease_until"] <= now):
+                    self._close_lease(self._conn, rid, r["as_of"])
+        return n1 + n2
+
+    def _lease_until(self) -> str:
+        """租约到期时刻 = 当前时钟 + lease_seconds（ISO8601 UTC，字符串可比）。"""
+        from datetime import datetime, timedelta, timezone
+        now = self._clock()
+        try:
+            base = datetime.fromisoformat(now)
+        except (TypeError, ValueError) as e:
+            raise EnvError(f"clock_unparseable: 时钟返回非 ISO8601 字符串 {now!r}: {e}") from e
+        if base.tzinfo is None:
+            base = base.replace(tzinfo=timezone.utc)
+        return (base + timedelta(seconds=self._lease_seconds)).isoformat()
+
+    @_wrap_sqlite
+    def abandon_run(self, run_id: str, as_of: str) -> int:
+        """C-v3.2.10-1：run 在 3.5 之后、5 落库之前失败时调用——立即删除本 run 的 sig_phase/module_run
+        行并关闭租约（不等租约过期）。返回删除行数。sig_run 已存在时不删（已完成）。
+        """
+        with self._conn:
+            if self._conn.execute("SELECT 1 FROM sig_run WHERE run_id=?", (run_id,)).fetchone():
+                self._close_lease(self._conn, run_id, as_of)
+                return 0
+            n1 = self._conn.execute("DELETE FROM sig_phase WHERE run_id=?", (run_id,)).rowcount
+            n2 = self._conn.execute("DELETE FROM module_run WHERE run_id=?", (run_id,)).rowcount
+            self._close_lease(self._conn, run_id, as_of)
         return n1 + n2

@@ -232,6 +232,8 @@ def check_thresholds_param_conflict():
                 data = yaml.safe_load(f) or {}
         except Exception:
             continue  # 解析失败由 check_module_yaml 上报
+        if not isinstance(data, dict):
+            continue  # module.yaml 顶层非 dict（list/标量）：由 check_module_yaml 上报，此处不 AttributeError
         schema = data.get("params_schema")
         if not isinstance(schema, dict):
             continue

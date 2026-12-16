@@ -28,6 +28,11 @@ class Module(ModuleBase):
             raise DataError(f"invalid_param: pullback_band 须 band_lo < band_hi，got {config.params['pullback_band']}")
         self.vol_ratio_max = float(config.params["vol_ratio_max"])
         self.ma_ref = int(config.params["ma_ref"])
+        # 门禁提示：vol_ratio_max 作除数（shrink）、ma_ref 作 vol_ma 除数，0/负值会产生 ZeroDivisionError 或负量比
+        if not self.vol_ratio_max > 0:
+            raise DataError(f"invalid_param: vol_ratio_max 须 > 0，got {self.vol_ratio_max!r}")
+        if self.ma_ref < 1:
+            raise DataError(f"invalid_param: ma_ref 须 >= 1，got {self.ma_ref!r}")
         self.band_mid = (self.band_lo + self.band_hi) / 2.0
         self.band_half = (self.band_hi - self.band_lo) / 2.0
 

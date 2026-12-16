@@ -213,93 +213,19 @@ def main(argv=None) -> int:
             if sentiment_cfg is None:
                 raise EnvError("modules/sentiment/module.yaml 缺失")
 
-            # 3.5 sentiment 独立事务
-            s_res, s_cost = _run_module(sentiment_cfg, ctx)
-            store.write_phase(run_id, run_date, s_res.phase, s_res.inputs_hash, s_res.thresholds_json)
-            store.write_module_run(run_id, "sentiment", "ok", s_cost, "1d", "1d", 0)
-
-            # 4. 其余模块
-            module_signals = {}
-            module_runs = []
-            for module_id, cfg in sorted(mods.items()):
-                sigs, cost = _run_module(cfg, ctx)
-                module_signals[module_id] = sigs
-                module_runs.append((module_id, "ok", cost, "1d", "1d", 0))
-
-            # 4b. combos
-            combos = _load_combos(args.combo_dir)
-            combo_rows = []
-            combo_summary = []
-            for combo in combos:
-                gate_cfg = combo.get("gate")
-                phase = None
-                if gate_cfg:
-                    phase = store.read_phase(run_id, run_date)
-                combo_signals = run_combo(combo, module_signals, phase=phase)
-                # C-v3.2.9-2：gate 阻断是正常业务判定（非 degraded、非错误）——该 combo
-                # sig_combo 落 0 行 + audit_log 记 combo_gate_blocked + stdout combos[].gate_blocked=true。
-                gate_blocked = bool(gate_cfg) and phase not in gate_cfg.get("allow", [])
-                for s in combo_signals:
-                    combo_rows.append((
-                        combo["combo_id"], s.market, s.code, s.date, s.direction,
-                        s.score, s.confidence, canonical_json(s.trace or []),
-                    ))
-                if gate_blocked:
-                    # audit_log 现表结构（0002 后）PK 为自增代理键 id，多 combo 同 tick 阻断
-                    # 各自落独立行、互不撞 PK（旧 (ts,actor,action) 复合主键才会撞）。
-                    store.write_audit(
-                        "run", "combo_gate_blocked", combo["combo_id"],
-                        canonical_json({
-                            "combo_id": combo["combo_id"],
-                            "phase": phase,
-                            "allow": gate_cfg.get("allow", []),
-                        }),
-                    )
-                combo_summary.append({
-                    "combo_id": combo["combo_id"],
-                    "top_n": len(combo_signals),
-                    "phase": phase,
-                    "gate_blocked": gate_blocked,
-                })
-
-            # 5. 单事务落 sig_run/sig/module_run/sig_combo/universe_audit/universe_pool
-            all_signals = [s for v in module_signals.values() for s in v]
-            module_hashes = {m: module_params_hash(cfg.params) for m, cfg in mods.items()}
-            module_hashes["sentiment"] = module_params_hash(sentiment_cfg.params)
-            combo_hash = _combo_hash(args.combo_dir)
-            config_hash = hashlib.sha256(
-                selector_canonical_yaml(sel_cfg).encode("utf-8")
-            ).hexdigest()
-            run_params_hash = compute_run_params_hash(
-                module_hashes, combo_hash, market.data_as_of, lr_hash, code_version)
-            degraded = sorted(set(ctx.degraded_reasons))
-            status = "degraded" if degraded else "ok"
-
-            # 5. 单事务落 sig_run/sig/module_run/sig_combo/universe_audit/universe_pool（任一失败全回滚）
-            finished_at = system_now()
-            store.write_run_bundle(
-                run_id, code_version, run_params_hash, combo_hash, result.rules_hash,
-                lr_hash, market.data_as_of, as_of, config_hash, status,
-                canonical_json(degraded), started_at, finished_at,
-                all_signals, module_runs, combo_rows, result.pool_hash,
-                len(result.pool), canonical_json(result.counts), result.pool,
-            )
-
-            out = {
-                "run_id": run_id,
-                "as_of": as_of,
-                "data_as_of": market.data_as_of,
-                "code_version": code_version,
-                "status": status,
-                "signal_count": len(all_signals),
-                "combos": combo_summary,
-                "degraded_reasons": degraded,
-            }
-            if args.verbose:
-                print(json.dumps(out, ensure_ascii=False, indent=2))
-            else:
-                print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
-            return 0
+            # 3.5 ~ 5：sig_phase/module_run 已提交而 sig_run 未落的窗口——任一失败立即 abandon
+            # （删本 run 的 3.5 行 + 关租约），不等租约过期；清理失败不掩盖原异常（C-v3.2.10-1）。
+            try:
+                return _run_tail(
+                    args, store, market, ctx, run_id, run_date, as_of, started_at, code_version,
+                    lr_hash, rules, sel_cfg, result, mods, sentiment_cfg,
+                )
+            except QuantError:
+                try:
+                    store.abandon_run(run_id, as_of)
+                except QuantError:
+                    pass  # 租约过期路径兜底，不掩盖原异常
+                raise
         finally:
             market.close()
             store.close()
@@ -309,6 +235,102 @@ def main(argv=None) -> int:
     except Exception as e:
         print(f"环境不足: {e}", file=sys.stderr)
         return 2
+
+
+def _run_tail(args, store, market, ctx, run_id, run_date, as_of, started_at,
+              code_version, lr_hash, rules, sel_cfg, result, mods, sentiment_cfg) -> int:
+    """§6.1 步骤 3.5 ~ 6。拆出以便 main 用 try/except 在失败时 abandon_run（C-v3.2.10-1）。"""
+    # 3.5 sentiment 独立事务
+    s_res, s_cost = _run_module(sentiment_cfg, ctx)
+    store.write_phase(run_id, run_date, s_res.phase, s_res.inputs_hash, s_res.thresholds_json)
+    store.write_module_run(run_id, "sentiment", "ok", s_cost, "1d", "1d", 0)
+
+    # 4. 其余模块
+    module_signals = {}
+    module_runs = []
+    for module_id, cfg in sorted(mods.items()):
+        sigs, cost = _run_module(cfg, ctx)
+        module_signals[module_id] = sigs
+        module_runs.append((module_id, "ok", cost, "1d", "1d", 0))
+    # series 算子需要 runners + ctx（子 Ctx 由 DSL 构造），否则 series 节点永不可达（门禁提示）
+    runners = {
+        module_id: (lambda c, _cfg=cfg: _run_module(_cfg, c)[0])
+        for module_id, cfg in mods.items()
+    }
+
+    # 4b. combos
+    combos = _load_combos(args.combo_dir)
+    combo_rows = []
+    combo_summary = []
+    for combo in combos:
+        gate_cfg = combo.get("gate")
+        phase = None
+        if gate_cfg:
+            phase = store.read_phase(run_id, run_date)
+        combo_signals = run_combo(combo, module_signals, phase=phase, runners=runners, ctx=ctx)
+        # C-v3.2.9-2：gate 阻断是正常业务判定（非 degraded、非错误）——该 combo
+        # sig_combo 落 0 行 + audit_log 记 combo_gate_blocked + stdout combos[].gate_blocked=true。
+        gate_blocked = bool(gate_cfg) and phase not in gate_cfg.get("allow", [])
+        for s in combo_signals:
+            combo_rows.append((
+                combo["combo_id"], s.market, s.code, s.date, s.direction,
+                s.score, s.confidence, canonical_json(s.trace or []),
+            ))
+        if gate_blocked:
+            # audit_log 现表结构（0002 后）PK 为自增代理键 id，多 combo 同 tick 阻断
+            # 各自落独立行、互不撞 PK（旧 (ts,actor,action) 复合主键才会撞）。
+            store.write_audit(
+                "run", "combo_gate_blocked", combo["combo_id"],
+                canonical_json({
+                    "combo_id": combo["combo_id"],
+                    "phase": phase,
+                    "allow": gate_cfg.get("allow", []),
+                }),
+            )
+        combo_summary.append({
+            "combo_id": combo["combo_id"],
+            "top_n": len(combo_signals),
+            "phase": phase,
+            "gate_blocked": gate_blocked,
+        })
+
+    all_signals = [s for v in module_signals.values() for s in v]
+    module_hashes = {m: module_params_hash(cfg.params) for m, cfg in mods.items()}
+    module_hashes["sentiment"] = module_params_hash(sentiment_cfg.params)
+    combo_hash = _combo_hash(args.combo_dir)
+    config_hash = hashlib.sha256(
+        selector_canonical_yaml(sel_cfg).encode("utf-8")
+    ).hexdigest()
+    run_params_hash = compute_run_params_hash(
+        module_hashes, combo_hash, market.data_as_of, lr_hash, code_version)
+    degraded = sorted(set(ctx.degraded_reasons))
+    status = "degraded" if degraded else "ok"
+
+    # 5. 单事务落 sig_run/sig/module_run/sig_combo/universe_audit/universe_pool（任一失败全回滚）
+    finished_at = system_now()
+    store.write_run_bundle(
+        run_id, code_version, run_params_hash, combo_hash, result.rules_hash,
+        lr_hash, market.data_as_of, as_of, config_hash, status,
+        canonical_json(degraded), started_at, finished_at,
+        all_signals, module_runs, combo_rows, result.pool_hash,
+        len(result.pool), canonical_json(result.counts), result.pool,
+    )
+
+    out = {
+        "run_id": run_id,
+        "as_of": as_of,
+        "data_as_of": market.data_as_of,
+        "code_version": code_version,
+        "status": status,
+        "signal_count": len(all_signals),
+        "combos": combo_summary,
+        "degraded_reasons": degraded,
+    }
+    if args.verbose:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
+    return 0
 
 
 if __name__ == "__main__":

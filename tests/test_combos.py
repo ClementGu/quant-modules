@@ -277,6 +277,70 @@ def test_run_combo_unknown_module():
         assert "unknown_module" in str(e)
 
 
+# ---------------- 门禁提示：DSL 配置校验负例（门禁 cb9b890） ----------------
+
+def _expect_data_error(fn, needle):
+    try:
+        fn()
+    except DataError as e:
+        assert needle in str(e), str(e)
+        return
+    raise AssertionError(f"应 DataError({needle})")
+
+
+def test_min_confidence_invalid_types():
+    for bad in ("0.5", True, 1.5, -0.1):
+        _expect_data_error(lambda b=bad: apply_output([_sig()], {"top_n": 5, "min_confidence": b}),
+                          "invalid_min_confidence")
+    assert len(apply_output([_sig(confidence=0.6)], {"min_confidence": None})) == 1  # null → 默认 0.0
+
+
+def test_intersect_requires_two_distinct_modules():
+    for of in (["trend"], ["trend", "trend"]):
+        combo = {"combo_id": "t", "nodes": [{"op": "intersect", "of": of}], "output": {"top_n": 5}}
+        _expect_data_error(lambda c=combo: run_combo(c, {"trend": [_sig()]}), "intersect")
+
+
+def test_weighted_weight_invalid_types():
+    for bad in ("1.0", True, float("nan"), float("inf"), -1):
+        _expect_data_error(lambda b=bad: weighted({"trend": [_sig()]}, {"trend": b}), "invalid_weight")
+
+
+def test_run_combo_malformed_nodes():
+    base = {"combo_id": "t", "output": {"top_n": 5}}
+    ms = {"trend": [_sig()]}
+    bad_nodes = [
+        "trend",                                          # nodes 非 list
+        {"op": "parallel", "of": ["trend"]},              # nodes 为 mapping
+        ["not-a-dict"],                                   # node 非 mapping
+        [{"of": ["trend"]}],                              # node 缺 op
+        [{"op": "parallel"}],                             # 缺 of
+        [{"op": "parallel", "of": "trend"}],             # of 非 list
+        [{"op": "series", "steps": "trend"}],            # steps 非 list
+    ]
+    for nodes in bad_nodes:
+        _expect_data_error(lambda n=nodes: run_combo(dict(base, nodes=n), ms), "invalid_combo_config")
+
+
+def test_run_combo_series_reachable_via_runners():
+    """series 节点由 runners + ctx 驱动（run.py 传入），串联后只保留交集票。"""
+    seen = []
+
+    def step_a(ctx):
+        seen.append(list(ctx.universe))
+        return [_sig(code="600000"), _sig(code="600001", module_id="dip")]
+
+    def step_b(ctx):
+        seen.append(list(ctx.universe))
+        return [_sig(code="600001", module_id="dip")]
+
+    combo = {"combo_id": "s", "nodes": [{"op": "series", "steps": ["a", "b"]}], "output": {"top_n": 5}}
+    ctx = _ctx([("sh", "600000"), ("sh", "600001"), ("sh", "600002")])
+    out = run_combo(combo, {}, runners={"a": step_a, "b": step_b}, ctx=ctx)
+    assert [s.code for s in out] == ["600001"]
+    assert seen == [[("sh", "600000"), ("sh", "600001"), ("sh", "600002")], [("sh", "600000"), ("sh", "600001")]]
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
