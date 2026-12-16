@@ -147,7 +147,15 @@ def series(steps, inputs: Ctx) -> list[Signal]:
 
 
 def apply_output(stream, output_cfg) -> list[Signal]:
-    """§5.4：confidence≥min_confidence 过滤 → score↓ → 同分 (market,code)↑ → 取前 top_n。"""
+    """§5.4：confidence≥min_confidence 过滤 → score↓ → 同分 (market,code)↑ → 取前 top_n。
+
+    output_cfg 缺失/None → 视同空配置；非 mapping（如 `output: [10]`）→ DataError invalid_output，
+    不让 .get 的 AttributeError 漏成 exit 2「环境不足」。
+    """
+    if output_cfg is None:
+        output_cfg = {}
+    if not isinstance(output_cfg, dict):
+        raise DataError(f"invalid_output: output 必须为 mapping，got {output_cfg!r}")
     top_n = output_cfg.get("top_n")
     min_confidence = output_cfg.get("min_confidence", 0.0)
     if min_confidence is None:  # 键存在但为 null → 视同默认 0.0
@@ -225,7 +233,10 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
             raise DataError(f"invalid_combo_config: gate.allow 必须为字符串数组，got {allow!r}")
 
     # C-v3.2.8-8：nodes 有序但节点间默认独立（仅 series 显式串联），多 node 输出并集 flatten 汇入 output
-    nodes = combo.get("nodes") or []
+    # 门禁提示：`or []` 会把 nodes: "" / 0 / false 静默规约成空列表——只在键缺失/为 null 时给默认值
+    nodes = combo.get("nodes")
+    if nodes is None:
+        nodes = []
     if not isinstance(nodes, list):
         raise DataError(f"invalid_combo_config: nodes 必须为列表，got {nodes!r}")
     node_streams = []
@@ -233,11 +244,29 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
         if not isinstance(node, dict) or not isinstance(node.get("op"), str):
             raise DataError(f"invalid_combo_config: node 必须为含字符串 op 的 mapping，got {node!r}")
         op = node["op"]
-        of = _module_list(node, "of") if op != "series" else None
-        steps = _module_list(node, "steps") if op == "series" else None
-        for m in (of or steps):
-            if m not in module_signals and m not in (runners or {}):
-                raise DataError(f"unknown_module: {m}")
+        # 按 op 分流校验（门禁 high：weighted 的 of 是权重 mapping，不是字符串数组，不能走 _module_list）；
+        # 模块存在性按算子实际读取的映射校验：series 读 runners，其余读 module_signals（不查并集）
+        of = steps = wof = None
+        if op == "series":
+            steps = _module_list(node, "steps")
+            for m in steps:
+                if m not in (runners or {}):
+                    raise DataError(f"unknown_module: {m}")
+        elif op == "weighted":
+            wof = node.get("of")
+            if (not isinstance(wof, dict) or not wof
+                    or not all(isinstance(k, str) for k in wof)):
+                raise DataError(f"invalid_combo_config: weighted 的 of 必须为非空 {{module_id: weight}} mapping，got {wof!r}")
+            for m in wof:
+                if m not in module_signals:
+                    raise DataError(f"unknown_module: {m}")
+        elif op in ("parallel", "union", "intersect"):
+            of = _module_list(node, "of")
+            for m in of:
+                if m not in module_signals:
+                    raise DataError(f"unknown_module: {m}")
+        else:
+            raise DataError(f"未知算子 {op!r}")
         if op == "parallel":
             d = parallel({m: module_signals[m] for m in of})
             node_streams.append([s for v in d.values() for s in v])
@@ -249,19 +278,11 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
                 raise DataError(f"invalid_combo_config: intersect.of 至少两路不同模块，got {of!r}")
             node_streams.append(intersect(*[module_signals[m] for m in of]))
         elif op == "weighted":
-            wof = node.get("of")
-            if not isinstance(wof, dict):
-                raise DataError(f"invalid_combo_config: weighted 的 of 必须为 mapping，got {wof!r}")
-            for m in wof:
-                if m not in module_signals:
-                    raise DataError(f"unknown_module: {m}")
             node_streams.append(weighted({m: module_signals[m] for m in wof}, wof))
         elif op == "series":
             if runners is None or ctx is None:
                 raise DataError("series 算子需要 runners 与 ctx")
             node_streams.append(series([runners[m] for m in steps], ctx))
-        else:
-            raise DataError(f"未知算子 {op!r}")
 
     stream = [s for st in node_streams for s in st]
 
@@ -271,4 +292,5 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
     # C-v3.2.9：output 前按 (market,code,date) 归并唯一，避免 sig_combo PK 冲突
     stream = _merge_tickets(stream)
 
-    return apply_output(stream, combo.get("output") or {})
+    # output 缺失/null → 默认；非 mapping（如 output: [10]）由 apply_output 报 DataError，不静默吞成 {}
+    return apply_output(stream, combo.get("output"))

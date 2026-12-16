@@ -1,5 +1,6 @@
 """limit_rules.yaml 加载 / 哈希 / 命中解析（详设 v3.2.6 §9；v3.2.10 门禁提示：日期归一 / 重复拒绝 / 确定性 tie-break）。"""
 
+import datetime
 import hashlib
 import re
 
@@ -15,6 +16,10 @@ def _norm_date(value, field, idx, path) -> str:
         value = value.isoformat()[:10]
     if not isinstance(value, str) or not _DATE_RE.match(value):
         raise EnvError(f"limit_rules.yaml 规则[{idx}] {field} 非法（须 YYYY-MM-DD）: {value!r}: {path}")
+    try:  # 形状对但不存在的日期（2026-02-30 / 2026-13-45）同样拒绝
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        raise EnvError(f"limit_rules.yaml 规则[{idx}] {field} 不是合法日期: {value!r}: {path}") from None
     return value
 
 

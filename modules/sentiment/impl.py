@@ -51,7 +51,16 @@ class Module:
         if not realtime and board == "main":
             # 历史回溯：主板票按非 ST 档 10% 近似（limit_pct_st_approximated）
             return 0.10
-        return resolve_limit_pct(rules, board, is_st, date)
+        # 门禁提示（perf）：本函数在 日×票 双重循环（~23 天 × 3000+ 票）内调用，
+        # 而 resolve_limit_pct 每次都重建并排序候选列表——按 (规则集, board, is_st, date) 记忆化。
+        # rules 加载后不变（run 内只读），结果纯函数于键，缓存安全；规则集对象变化即整体失效。
+        if getattr(self, "_lp_rules_id", None) != id(rules):
+            self._lp_rules_id = id(rules)
+            self._limit_pct_cache = {}
+        key = (board, bool(is_st), date)
+        if key not in self._limit_pct_cache:
+            self._limit_pct_cache[key] = resolve_limit_pct(rules, board, is_st, date)
+        return self._limit_pct_cache[key]
 
     def _streak(self, bars, idx, rules, realtime, tolerance, meta):
         streak = 0

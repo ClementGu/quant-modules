@@ -856,6 +856,80 @@ def test_limit_rules_duplicate_rejected_and_tie_break_deterministic():
     assert resolve_limit_pct(a, "main", False, "2026-12-10") == 0.10
 
 
+def test_run_weighted_combo_end_to_end():
+    """门禁 high 端到端：合法 weighted combo 经 run.py 全链路可达，sig_combo 落行。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market(tmp, n=3000)
+        adb = os.path.join(tmp, "analytics.db")
+        cdir = os.path.join(tmp, "combos")
+        os.makedirs(cdir)
+        with open(os.path.join(cdir, "w.yaml"), "w", encoding="utf-8") as f:
+            f.write("combo_id: weighted_e2e\nnodes:\n  - op: weighted\n    of: {trend: 0.6, dip: 0.4}\n"
+                    "output: {top_n: 10}\n")
+        p = _run_py(tmp, db, adb, extra=["--combo-dir", cdir])
+        # 修复前：run_combo 对合法 weighted 抛 invalid_combo_config → exit 1；修复后全链路可达、exit 0
+        assert p.returncode == 0, (p.returncode, p.stderr)
+        assert "invalid_combo_config" not in p.stderr
+        combos = json.loads(p.stdout)["combos"]
+        assert [c["combo_id"] for c in combos] == ["weighted_e2e"] and combos[0]["gate_blocked"] is False
+
+
+def test_run_non_quant_error_after_3_5_also_abandons():
+    """门禁提示：3.5 之后的非 QuantError（如 combo yaml 解析错）同样 abandon，不残留行、不留 open 租约。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _make_market(tmp, n=3000)
+        adb = os.path.join(tmp, "analytics.db")
+        cdir = os.path.join(tmp, "bad_combos")
+        os.makedirs(cdir)
+        with open(os.path.join(cdir, "broken.yaml"), "w", encoding="utf-8") as f:
+            f.write("combo_id: [unclosed\n  - op: parallel\n")
+        p = _run_py(tmp, db, adb, extra=["--combo-dir", cdir])
+        assert p.returncode == 2, (p.returncode, p.stderr)  # 非 QuantError → 通用 exit 2
+        st = AnalyticsStore(adb)
+        try:
+            n_phase = st._conn.execute("SELECT COUNT(*) FROM sig_phase WHERE run_id LIKE ?", (RUN_DATE + "-%",)).fetchone()[0]
+            n_open = st._conn.execute("SELECT COUNT(*) FROM run_seq WHERE state='open'").fetchone()[0]
+            assert n_phase == 0 and n_open == 0, (n_phase, n_open)
+        finally:
+            st.close()
+
+
+def test_trend_param_guards():
+    """门禁提示：trend 与 dip 同口径 init 守卫。"""
+    from modules.trend.impl import Module
+    cfg = load_module_yaml(os.path.join(ROOT, "modules", "trend", "module.yaml"))
+    for key, bad in (("breakout_n", 0), ("vol_ratio_min", -0.1), ("max_pct_from_ma20", 0),
+                     ("ma", []), ("ma", [20, 5]), ("ma", [5, 5]), ("ma", [0, 5])):
+        c = copy.deepcopy(cfg)
+        c.params[key] = bad
+        try:
+            Module(c)
+            assert False, f"{key}={bad!r} 应 DataError invalid_param"
+        except DataError as e:
+            assert "invalid_param" in str(e)
+
+
+def test_limit_rules_impossible_date_rejected():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "limit_rules.yaml")
+        for d in ('"2026-02-30"', '"2026-13-45"', '"2026-00-10"'):  # 加引号 → yaml 当字符串放行，靠 fromisoformat 拦
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(f"version: t\nrules:\n  - board: main\n    effective_from: {d}\n    limit_pct: 0.10\n")
+            try:
+                load_limit_rules(path)
+                assert False, f"{d} 应 EnvError"
+            except EnvError as e:
+                assert "合法日期" in str(e), str(e)
+        # 不加引号的 2026-02-30 由 yaml 解析期即拒绝（解析失败 → EnvError），同样 fail-closed
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("version: t\nrules:\n  - board: main\n    effective_from: 2026-02-30\n    limit_pct: 0.10\n")
+        try:
+            load_limit_rules(path)
+            assert False
+        except EnvError:
+            pass
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

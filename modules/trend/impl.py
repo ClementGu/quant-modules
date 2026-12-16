@@ -30,6 +30,17 @@ class Module(ModuleBase):
         self.breakout_n = int(config.params["breakout_n"])
         self.vol_ratio_min = float(config.params["vol_ratio_min"])
         self.max_pct_from_ma20 = float(config.params["max_pct_from_ma20"])
+        # 门禁提示：与 dip 同口径的 init 守卫（C-v3.2.10-6），不让坏参数等到 run 时 ValueError/除零
+        from core.errors import DataError
+        if (not self.ma or any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in self.ma)
+                or sorted(set(self.ma)) != self.ma):
+            raise DataError(f"invalid_param: ma 须为升序且不重复的正整数列表，got {self.ma!r}")
+        if self.breakout_n < 1:
+            raise DataError(f"invalid_param: breakout_n 须 >= 1，got {self.breakout_n!r}")
+        if not self.vol_ratio_min >= 0:
+            raise DataError(f"invalid_param: vol_ratio_min 须 >= 0，got {self.vol_ratio_min!r}")
+        if not self.max_pct_from_ma20 > 0:
+            raise DataError(f"invalid_param: max_pct_from_ma20 须 > 0，got {self.max_pct_from_ma20!r}")
 
     def run(self, ctx: Ctx) -> list[Signal]:
         warmup = self.config.warmup_days

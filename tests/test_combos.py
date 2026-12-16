@@ -341,6 +341,53 @@ def test_run_combo_series_reachable_via_runners():
     assert seen == [[("sh", "600000"), ("sh", "600001"), ("sh", "600002")], [("sh", "600000"), ("sh", "600001")]]
 
 
+# ---------------- 门禁 24812d8：weighted 经 run_combo 可达 + 配置校验补充 ----------------
+
+def test_run_combo_weighted_reachable():
+    """门禁 high 回归：weighted 的 of 是权重 mapping（非字符串数组），必须经 run_combo 可达，不被前置校验误拦。"""
+    combo = {"combo_id": "w", "nodes": [{"op": "weighted", "of": {"trend": 0.6, "dip": 0.4}}],
+             "output": {"top_n": 5}}
+    ms = {"trend": [_sig(code="600000", score=0.8, module_id="trend")],
+          "dip": [_sig(code="600000", score=0.4, module_id="dip")]}
+    out = run_combo(combo, ms)
+    assert len(out) == 1 and out[0].code == "600000"
+    direct = weighted({"trend": ms["trend"], "dip": ms["dip"]}, {"trend": 0.6, "dip": 0.4})
+    assert abs(out[0].score - direct[0].score) < 1e-12  # 与直接调 weighted() 的合成分一致
+
+
+def test_run_combo_weighted_of_invalid():
+    for bad in (["trend"], "trend", {}, 3):
+        combo = {"combo_id": "w", "nodes": [{"op": "weighted", "of": bad}], "output": {"top_n": 5}}
+        _expect_data_error(lambda b=bad: run_combo({"combo_id": "w", "nodes": [{"op": "weighted", "of": b}],
+                                                   "output": {"top_n": 5}}, {"trend": [_sig()]}),
+                          "invalid_combo_config")
+
+
+def test_run_combo_nodes_wrong_type_not_coerced():
+    """nodes: "" / 0 / false 不得被 `or []` 静默规约为空列表。"""
+    for bad in ("", 0, False):
+        _expect_data_error(lambda b=bad: run_combo({"combo_id": "t", "nodes": b, "output": {}}, {}),
+                          "invalid_combo_config")
+    assert run_combo({"combo_id": "t", "output": {}}, {}) == []       # nodes 缺失 → 空
+    assert run_combo({"combo_id": "t", "nodes": None, "output": {}}, {}) == []  # null → 空
+
+
+def test_output_non_mapping_rejected():
+    for bad in ([10], "x", 3, True):
+        _expect_data_error(lambda b=bad: apply_output([_sig()], b), "invalid_output")
+    assert len(apply_output([_sig()], None)) == 1  # output: null → 默认配置
+
+
+def test_module_existence_checked_per_operator_mapping():
+    """series 读 runners、其余读 module_signals：只在另一侧映射里不算存在。"""
+    series_only = {"combo_id": "s", "nodes": [{"op": "series", "steps": ["a"]}], "output": {}}
+    _expect_data_error(lambda: run_combo(series_only, {"a": [_sig()]}, runners={}, ctx=_ctx([])),
+                      "unknown_module")
+    parallel_only = {"combo_id": "p", "nodes": [{"op": "parallel", "of": ["a"]}], "output": {}}
+    _expect_data_error(lambda: run_combo(parallel_only, {}, runners={"a": lambda c: [_sig()]},
+                                          ctx=_ctx([])), "unknown_module")
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

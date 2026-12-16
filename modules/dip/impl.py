@@ -64,7 +64,9 @@ class Module(ModuleBase):
             drawdown = (peak - close) / peak
             if drawdown < self.band_lo or drawdown > self.band_hi:
                 continue
-            vol_ma = sum(b.volume for b in bars[-self.ma_ref:]) / float(self.ma_ref)
+            # 分母 = 实际参与均线的 bar 数（窗口不足 ma_ref 时分子只加得到 len(ref) 根，分母不能仍用 ma_ref）
+            ref = bars[-self.ma_ref:]
+            vol_ma = sum(b.volume for b in ref) / float(len(ref))
             vol = bars[-1].volume
             if vol_ma <= 0:
                 continue

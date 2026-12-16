@@ -378,7 +378,11 @@ class AnalyticsStore:
         同时把已过期（lease_until <= now）或 run_id 已落 sig_run 的 open 租约置 closed。
         """
         now = self._clock()
-        with self._conn:
+        # 门禁提示（medium）：活跃租约快照与 DELETE 必须在同一事务快照内。Python sqlite3 默认 legacy
+        # 事务模式下 `with conn:` 不会在 SELECT 前 BEGIN（首条 DELETE 才隐式开事务），并发 run 在
+        # SELECT 之后、DELETE 之前拿租约并写行就会漏判——显式 BEGIN IMMEDIATE 把读+写封成原子块。
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
             active = {
                 format_run_id(r["as_of"], r["seq"])
                 for r in self._conn.execute(
@@ -401,6 +405,10 @@ class AnalyticsStore:
                 finished = self._conn.execute("SELECT 1 FROM sig_run WHERE run_id=?", (rid,)).fetchone()
                 if finished or (r["lease_until"] is not None and r["lease_until"] <= now):
                     self._close_lease(self._conn, rid, r["as_of"])
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
         return n1 + n2
 
     def _lease_until(self) -> str:

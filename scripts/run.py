@@ -81,7 +81,9 @@ def _probe_limit_rules(market_db, explicit):
 
 def _dq(market, run_date, as_of):
     """§6.2 DQ 前置：DQ-1/2/3 不过 → DataError(1)。"""
-    rows = market.cross_section(run_date, ["market", "code"], as_of=run_date)
+    # 门禁提示：DQ-1 同样受 --as-of PIT 封顶（与 DQ-2/3 及后续所有读取一致），否则 as_of<run_date 时
+    # 统计的是 PIT 之外的 bar
+    rows = market.cross_section(run_date, ["market", "code"], as_of=as_of)
     distinct = len({r["code"] for r in rows})
     if distinct < 3000:
         raise DataError(f"DQ-1 失败: 当日 bar 数 {distinct} < 3000")
@@ -175,7 +177,12 @@ def main(argv=None) -> int:
         lr_hash = limit_rules_hash(limit_rules_bytes)
 
         market = SqliteMarketReader(args.market_db)
-        store = AnalyticsStore(args.analytics_db)
+        try:
+            # 门禁提示：AnalyticsStore 构造失败（库不可打开/迁移失败）时，已打开的 market 也必须关闭
+            store = AnalyticsStore(args.analytics_db)
+        except Exception:
+            market.close()
+            raise
         try:
             # 0. 启动清孤儿 + audit_log orphan_cleanup
             n_orphan = store.cleanup_orphans()
@@ -218,12 +225,14 @@ def main(argv=None) -> int:
             try:
                 return _run_tail(
                     args, store, market, ctx, run_id, run_date, as_of, started_at, code_version,
-                    lr_hash, rules, sel_cfg, result, mods, sentiment_cfg,
+                    lr_hash, sel_cfg, result, mods, sentiment_cfg,
                 )
-            except QuantError:
+            except Exception:
+                # 门禁提示：不只 QuantError——模块实现 ImportError/AttributeError、YAML 解析错等
+                # 非 QuantError 同样发生在 3.5 行已提交之后，残留行必须同样 abandon；原异常原样上抛
                 try:
                     store.abandon_run(run_id, as_of)
-                except QuantError:
+                except Exception:
                     pass  # 租约过期路径兜底，不掩盖原异常
                 raise
         finally:
@@ -238,7 +247,7 @@ def main(argv=None) -> int:
 
 
 def _run_tail(args, store, market, ctx, run_id, run_date, as_of, started_at,
-              code_version, lr_hash, rules, sel_cfg, result, mods, sentiment_cfg) -> int:
+              code_version, lr_hash, sel_cfg, result, mods, sentiment_cfg) -> int:
     """§6.1 步骤 3.5 ~ 6。拆出以便 main 用 try/except 在失败时 abandon_run（C-v3.2.10-1）。"""
     # 3.5 sentiment 独立事务
     s_res, s_cost = _run_module(sentiment_cfg, ctx)
