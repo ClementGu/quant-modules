@@ -1,0 +1,38 @@
+name: 单元测试（run_core + selfcheck）
+
+# 为什么单独一份 workflow、不并进「代码质量门禁（open-code-review）」：
+#   门禁三件套是静态审查，success ≠ 测试全绿；本 workflow 只跑真实测试，与门禁解耦，
+#   互不影响 required check（门禁 job name「ocr 质量门禁」逐字不动）。
+# 不引用任何 secret：只装 requirements.txt、跑 tests/run_core.sh + scripts/selfcheck.py。
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: run_core + selfcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 固定解释器
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 装依赖（钉版本）
+        run: python -m pip install -r requirements.txt
+
+      - name: run_core（全部 test_*.py 必须 ALL PASS）
+        run: bash tests/run_core.sh
+
+      - name: selfcheck（exit 0）
+        run: python3 scripts/selfcheck.py

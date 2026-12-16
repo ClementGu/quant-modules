@@ -1,0 +1,2 @@
+# 运行/测试依赖（CI tests job 与本地复跑同一份；钉版本防 success≠测试全绿）
+PyYAML==6.0.3
