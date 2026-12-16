@@ -1,0 +1,17 @@
+version: 1
+effective_from: "2026-12-17"
+commission:
+  rate: 0.00025           # 万 2.5 全佣（主人平安交割单确认，2026-12-17 05:17）
+  min_fee_cents: 500      # 5 元/笔
+stamp_tax:
+  sell_rate: 0.0005       # 千 0.5 卖出单边（同上确认）
+transfer_fee:
+  rate: 0.00001           # 十万分之 1，双边（同上确认）
+slippage:
+  mode: none              # 滑点参数未定 [未知]——mode=none 时 cost_complete=false（§7.3）
+  tiers: []
+evidence:
+  commission: "主人平安交割单 / openclaw 05:17 转述确认（2026-12-17）"
+  stamp_tax: "主人平安交割单 / openclaw 05:17 转述确认（2026-12-17）"
+  transfer_fee: "主人平安交割单 / openclaw 05:17 转述确认（2026-12-17）"
+  slippage: null

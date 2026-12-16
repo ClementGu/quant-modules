@@ -598,7 +598,7 @@ def test_migration_0002_rebuild_audit_log():
             idx = {r["name"] for r in st.conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
             assert "idx_audit_log_ts_actor_action" in idx
             seqs = [r["seq"] for r in st.conn.execute("SELECT seq FROM schema_history ORDER BY seq")]
-            assert seqs == [1, 2, 3, 4, 5]   # 0001 预置 + 0002 + 0003 + 0004（run_seq）+ 0005（run_seq 租约列）
+            assert seqs[:5] == [1, 2, 3, 4, 5] and seqs == list(range(1, len(seqs) + 1))   # 前缀台账锁定（0001~0005）；追加迁移（0008 feed）保持连续单调——派单§3 迁移只增
             assert seqs.count(2) == 1
             assert seqs.count(3) == 1
             assert seqs.count(4) == 1
@@ -726,7 +726,7 @@ def test_migration_0003_upgrade():
             idx = {r["name"] for r in st.conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
             assert "idx_sig_run_as_of" in idx
             seqs = [r["seq"] for r in st.conn.execute("SELECT seq FROM schema_history ORDER BY seq")]
-            assert seqs == [1, 2, 3, 4, 5]
+            assert seqs[:5] == [1, 2, 3, 4, 5] and seqs == list(range(1, len(seqs) + 1))  # 同上：前缀锁定 + 允许追加迁移
             assert seqs.count(3) == 1 and seqs.count(4) == 1 and seqs.count(5) == 1
         finally:
             st.close()

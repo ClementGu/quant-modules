@@ -1,0 +1,42 @@
+-- 0008_feed.sql  (第4单 v2.1 §6.5 / V16 V17)
+-- 前置：0001~0005 已应用（0006/0007 属豆包分支，按文件名序自然衔接，无依赖）。
+-- feed_degraded PK 为 (feed, as_of, seq)：对 06 §3.4 (feed, as_of, level) 的修订
+--   ——同日同级别可多次出现（V16，同日 COOLING→RECOVERED→COOLING 不再撞键）。
+-- feed_conflict.diff_pct 中点对称式（V17，R-5 裁定 A 案），前提见列注释（V23）。
+BEGIN;
+CREATE TABLE IF NOT EXISTS feed_snapshot (
+  feed          TEXT NOT NULL,
+  freq          TEXT NOT NULL,
+  bar_close_ts  TEXT NOT NULL,
+  version       TEXT,
+  hash          TEXT NOT NULL,          -- sha256(canonical_json(bars 去敏感字段))
+  uri           TEXT,                   -- 仅摘要/派生数据定位；不存原始付费数据
+  rows          INTEGER NOT NULL,
+  manifest_json TEXT NOT NULL,
+  unit_price    REAL,
+  fetched_at    TEXT NOT NULL,
+  PRIMARY KEY (feed, freq, bar_close_ts)
+);
+CREATE TABLE IF NOT EXISTS feed_degraded (
+  feed          TEXT NOT NULL,
+  as_of         TEXT NOT NULL,
+  seq           INTEGER NOT NULL,       -- 该 feed 当日第几次状态迁移，BEGIN IMMEDIATE 内 MAX+1（V16）
+  level         TEXT NOT NULL,          -- PRIMARY | SECONDARY | DEGRADED | COOLING | RECOVERED
+  reason        TEXT NOT NULL,
+  from_source   TEXT,
+  to_source     TEXT,
+  occurred_at   TEXT NOT NULL,
+  recovered_at  TEXT,
+  PRIMARY KEY (feed, as_of, seq)
+);
+CREATE TABLE IF NOT EXISTS feed_conflict (
+  feed          TEXT NOT NULL,
+  as_of         TEXT NOT NULL,
+  symbol        TEXT NOT NULL,
+  kept_source   TEXT NOT NULL,
+  diff_pct      REAL NOT NULL,          -- |a−b|/((a+b)/2)；字段范围限非负（A 式前提），引入可为负字段前须重议公式
+  hash_a        TEXT NOT NULL,
+  hash_b        TEXT NOT NULL,
+  PRIMARY KEY (feed, as_of, symbol)
+);
+COMMIT;
