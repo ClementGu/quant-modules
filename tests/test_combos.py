@@ -266,6 +266,48 @@ def test_run_combo_gate_allow_invalid():
         assert "invalid_combo_config" in str(e)
 
 
+def _combo_with_gate(gate_cfg):
+    return {"combo_id": "g", "gate": gate_cfg,
+            "nodes": [{"op": "parallel", "of": ["dip"]}],
+            "output": {"top_n": 10, "min_confidence": 0.0}}
+
+
+def test_run_combo_gate_empty_rejected():
+    # C6：gate: {} 是 falsy，曾被 `if gate_cfg:` 静默跳过 → 无校验、无门控、fail-open。
+    # 现口径：键存在且非 null 时必须含 from + allow；空 dict / 缺键一律 DataError，不许放行。
+    for gate_cfg in ({}, {"from": "sentiment.phase"}, {"allow": ["normal"]}):
+        combo = _combo_with_gate(gate_cfg)
+        try:
+            got = run_combo(combo, {"dip": [_sig()]}, phase="cold")
+            assert False, f"gate={gate_cfg!r} 应 DataError invalid_combo_config，实际放行 {len(got)} 条"
+        except DataError as e:
+            assert "invalid_combo_config" in str(e)
+
+
+def test_run_combo_gate_non_mapping_rejected():
+    # gate 为字符串 / 列表 / 整数 / 布尔等非 mapping：同样 DataError，不当成"没有 gate"
+    for gate_cfg in ("sentiment.phase", ["normal", "ferment"], 3, False):
+        combo = _combo_with_gate(gate_cfg)
+        try:
+            run_combo(combo, {"dip": [_sig()]}, phase="normal")
+            assert False, f"gate={gate_cfg!r} 应 DataError invalid_combo_config"
+        except DataError as e:
+            assert "invalid_combo_config" in str(e)
+
+
+def test_run_combo_gate_empty_allow_still_valid_fail_closed():
+    # 反向守卫：allow: [] 是合法配置（恒阻断、fail-closed），不能顺手一起拒掉
+    combo = _combo_with_gate({"from": "sentiment.phase", "allow": []})
+    assert run_combo(combo, {"dip": [_sig()]}, phase="normal") == []
+
+
+def test_run_combo_gate_missing_key_means_no_gate():
+    # 反向守卫：gate 键缺失 ≡ null，不报错、不门控（老 combo 配置兼容）
+    combo = {"combo_id": "g", "nodes": [{"op": "parallel", "of": ["dip"]}],
+             "output": {"top_n": 10, "min_confidence": 0.0}}
+    assert len(run_combo(combo, {"dip": [_sig()]}, phase="cold")) == 1
+
+
 def test_run_combo_unknown_module():
     combo = {"combo_id": "u", "gate": None,
              "nodes": [{"op": "union", "of": ["trend", "nope"]}],

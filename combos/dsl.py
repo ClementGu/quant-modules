@@ -224,13 +224,23 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
     - phase: gate 的 phase 字符串（由调度器经 sig_phase 表读取；无 gate 则 None）。
     - runners/ctx: series 需要（dict[module_id, callable(ctx)->list[Signal]] + 初始 ctx）。
     """
+    # C6 修复：gate 的合法形态只有 null 或完整 {from, allow}（设计 §5.1）。
+    # 不能用 `if gate_cfg:` 判"有没有 gate"——{} 是 falsy，会被静默跳过 → 无校验、无门控、fail-open。
+    # 键存在且非 null 时：空 dict / 字符串 / 列表 / 非 mapping 一律 DataError invalid_combo_config（畸形配置不静默吞）。
     gate_cfg = combo.get("gate")
-    if gate_cfg:
-        if not isinstance(gate_cfg, dict) or gate_cfg.get("from") != "sentiment.phase":
+    gate_allow = None
+    if gate_cfg is not None:
+        if not isinstance(gate_cfg, dict) or not gate_cfg:
+            raise DataError(
+                f"invalid_combo_config: gate 必须为 null 或非空 {{from, allow}} mapping，got {gate_cfg!r}"
+            )
+        if "from" not in gate_cfg or "allow" not in gate_cfg:
+            raise DataError(f"invalid_combo_config: gate 必须同时含 from 与 allow，got {gate_cfg!r}")
+        if gate_cfg["from"] != "sentiment.phase":
             raise DataError(f"invalid_combo_config: gate.from 必须为 sentiment.phase，got {gate_cfg!r}")
-        allow = gate_cfg.get("allow")
-        if not isinstance(allow, list) or not all(isinstance(x, str) for x in allow):
-            raise DataError(f"invalid_combo_config: gate.allow 必须为字符串数组，got {allow!r}")
+        gate_allow = gate_cfg["allow"]
+        if not isinstance(gate_allow, list) or not all(isinstance(x, str) for x in gate_allow):
+            raise DataError(f"invalid_combo_config: gate.allow 必须为字符串数组，got {gate_allow!r}")
 
     # C-v3.2.8-8：nodes 有序但节点间默认独立（仅 series 显式串联），多 node 输出并集 flatten 汇入 output
     # 门禁提示：`or []` 会把 nodes: "" / 0 / false 静默规约成空列表——只在键缺失/为 null 时给默认值
@@ -286,8 +296,8 @@ def run_combo(combo, module_signals, phase=None, runners=None, ctx=None) -> list
 
     stream = [s for st in node_streams for s in st]
 
-    if gate_cfg:
-        stream = gate(phase, gate_cfg.get("allow", []), stream)
+    if gate_allow is not None:
+        stream = gate(phase, gate_allow, stream)
 
     # C-v3.2.9：output 前按 (market,code,date) 归并唯一，避免 sig_combo PK 冲突
     stream = _merge_tickets(stream)
