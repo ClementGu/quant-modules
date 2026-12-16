@@ -1,0 +1,150 @@
+▸ base=main
+open-code-review v1.14.3 (f6379f71) linux/amd64
+built at: 2026-11-24T08:10:10Z
+https://github.com/alibaba/open-code-review
+▸ 判定脚本来自 origin/main
+▸ provider=deepseek model=deepseek-reasoner（key 由环境变量注入）
+▸ mode=review --from origin/main
+[ocr] 14 file(s) changed, reviewing 11 in /home/runner/work/quant-modules/quant-modules
+[ocr] Skipping tests/test_core.py — filtered by path/extension rules
+[ocr] Skipping tests/test_cost.py — filtered by path/extension rules
+[ocr] Skipping tests/test_feed.py — filtered by path/extension rules
+[ocr] Filtered 3 file(s) by include/exclude rules
+[ocr] estimated cost: ~11 file(s), est. 284K input + 58K output ≈ 342K total tokens (rough; agent tool-use inflates this — actual reported after run)
+[ocr] token budget: 14.0M (dispatch stops once exceeded)
+[ocr] Skipping plan phase for group "contracts/analytics/field_contract.yaml" (1 file(s), max 36 lines, total 36 lines)
+[ocr]   ▶ file_read file_path=migrations/0008_feed.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=field_contract
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=diff_pct
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ code_search file_patterns=[feed/] search_text=INSERT INTO feed_
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search use_perl_regexp=true file_patterns=[feed/ cost/]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=130 file_path=scripts/selfcheck.py start_line=250
+[ocr]   ✘ file_read failed: invalid line range: start_line 250 is greater than end_line 130
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=330 file_path=scripts/selfcheck.py start_line=250
+[ocr]   ✔ file_read (2ms)
+[ocr] Round 1/2 added no new findings for group "contracts/analytics/field_contract.yaml"; stopping early
+[ocr] Plan completed for group "cost/__init__.py,cost/cost_profile.yaml,cost/model.py,cost/profile.py"
+[ocr]   ▶ file_find query_name=cost_profile
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_cost.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=class EnvError
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=os.listdir
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=yaml.safe_load
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=70 file_path=core/limit_rules.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr] Plan completed for group "feed/__init__.py,feed/config.py,feed/feed.yaml,feed/router.py,feed/source.py,migrations/0008_feed.sql"
+[ocr]   ▶ file_read end_line=120 file_path=feed/router.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=feed/router.py start_line=120 end_line=376
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=recovered_at
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=_SOURCE_REQUIRED
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=rowcount
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_find query_name=feed
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search search_text=FeedRouter
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=_diff_pct_mid
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=feed/config.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=cost/cost_profile.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=tests/test_cost.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=class EnvError
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=slippage_cents|fee_total_cents|gross_cents use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[core/**] search_text=class Bar
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=as_of file_patterns=[feed/**]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[tools/ selfcheck* *selfcheck*] search_text=cost
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_find query_name=selfcheck
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ code_search file_patterns=[scripts/selfcheck.py] search_text=cost
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=core/context.py start_line=1 end_line=50
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml start_line=1 end_line=80
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (1ms)
+[ocr]   ▶ code_search search_text=class EnvError
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=canonical_json
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=yaml.safe_load|yaml.load use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/context.py end_line=120
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=feed_conflict
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=feed_snapshot
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=selector/config.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=cost/profile.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=feed/router.py start_line=100 end_line=380
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=feed/router.py end_line=100
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=feed/config.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr] Results written to ocr-report.json
+────────────────────────────────────────────────────────
+status=complete  files_reviewed=11  comments=21
+severity: low=14, medium=7
+tokens=1107475  elapsed=3m27s
+
+✓ 通过：11 个文件审过，critical,high 级别 0 条。
+  注意口径：这只说明「ocr 没报严重问题」，不等于代码合格——
+  官方承认其大 PR 召回低于通用 agent，是拿召回换精度。
+verdict=pass
+coverage=11
+blocked=0
+────────────────────────────────────────────────────────
+门禁结论：exit 0
