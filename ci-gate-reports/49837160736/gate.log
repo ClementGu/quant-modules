@@ -1,0 +1,634 @@
+▸ base=main
+open-code-review v1.14.3 (f6379f71) linux/amd64
+built at: 2026-11-24T08:10:10Z
+https://github.com/alibaba/open-code-review
+▸ 判定脚本来自 origin/main
+▸ provider=deepseek model=deepseek-reasoner（key 由环境变量注入）
+▸ mode=review --from origin/main
+[ocr] 35 file(s) changed, reviewing 26 in /home/runner/work/quant-modules/quant-modules
+[ocr] Skipping modules/dip/test_impl.py — filtered by path/extension rules
+[ocr] Skipping modules/sentiment/test_impl.py — filtered by path/extension rules
+[ocr] Skipping modules/trend/test_impl.py — filtered by path/extension rules
+[ocr] Skipping rules/README.md — filtered by path/extension rules
+[ocr] Skipping templates/module/test_impl.py — filtered by path/extension rules
+[ocr] Skipping tests/test_combos.py — filtered by path/extension rules
+[ocr] Skipping tests/test_core.py — filtered by path/extension rules
+[ocr] Skipping tests/test_run.py — filtered by path/extension rules
+[ocr] Skipping tests/test_selfcheck.py — filtered by path/extension rules
+[ocr] Filtered 9 file(s) by include/exclude rules
+[ocr] estimated cost: ~26 file(s), est. 633K input + 138K output ≈ 770K total tokens (rough; agent tool-use inflates this — actual reported after run)
+[ocr] token budget: 14.0M (dispatch stops once exceeded)
+[ocr] Skipping plan phase for group ".gitignore" (1 file(s), max 11 lines, total 11 lines)
+[ocr] Skipping plan phase for group "migrations/0003_sig_run_as_of.sql,migrations/0004_run_seq.sql,migrations/0005_run_seq_lease.sql" (3 file(s), max 11 lines, total 28 lines)
+[ocr] Skipping plan phase for group "templates/module/impl.py,templates/module/module.yaml" (2 file(s), max 14 lines, total 27 lines)
+[ocr]   ▶ file_find query_name=migrations/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search search_text=allocate_run_id
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[*.py] search_text=ocr-report
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=gate.log
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=core/module.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=modules/trend/impl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=modules/trend/module.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=modules/sentiment/module.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=migrations/0001_analytics.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0002_audit_log_pk.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[scripts/*.py core/*.py] search_text=write_text|open\(.*['\"]w|sqlite3.connect|\.db use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=.gitignore
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true search_text=templates/module|MODULE_ID|WARMUP_DAYS
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=modules/dip/module.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=run_seq
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=as_of
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=fixture|\.db['\"]|market\.db use_perl_regexp=true file_patterns=[*.py *.yaml *.yml *.md]
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[.github/workflows/code-review.yml] search_text=bundle|artifact|git add|git status use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=core/analytics.py start_line=100 end_line=460
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=template
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=templates/module/test_impl.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read end_line=270 file_path=.github/workflows/code-review.yml start_line=140
+[ocr]   ✔ file_read (2ms)
+[ocr] Round 1/2 added no new findings for group "templates/module/impl.py,templates/module/module.yaml"; stopping early
+[ocr] Round 1/2 added no new findings for group ".gitignore"; stopping early
+[ocr] Plan completed for group "combos/__init__.py,combos/dip_with_gate.yaml,combos/dsl.py,combos/trend_only.yaml"
+[ocr]   ▶ file_read end_line=100 file_path=core/analytics.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=lease_seconds|RUN_LEASE
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=0004|0005|run_seq file_patterns=[scripts/*.py tests/*.py]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=FROM sig_run
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=tests/test_core.py start_line=520 end_line=640
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=900 file_path=tests/test_run.py start_line=690
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=scripts/run.py
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=def system_now
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read start_line=50 end_line=70 file_path=core/context.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=empty_weight
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=run_combo
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=tests/test_combos.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_core.py start_line=700 end_line=756
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read file_path=modules/trend/impl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/module.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/analytics.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=migrations/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=migrations/0001_analytics.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0002_audit_log_pk.sql
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=modules/sentiment/module.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr] Plan completed for group "core/analytics.py,core/context.py,core/limit_rules.py,core/module.py"
+[ocr]   ▶ file_read file_path=core/analytics.py start_line=1 end_line=140
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=row_factory
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=def system_now
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[*.py] search_text=write_run(
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=80 file_path=core/context.py start_line=50
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=def _wrap_sqlite
+[ocr]   ✔ code_search (6ms)
+[ocr]   ▶ file_read file_path=core/analytics.py start_line=300 end_line=439
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[*.py] search_text=resolve_limit_pct
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=INSERT INTO sig_run
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ code_search search_text=FROM sig_run
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=run_seq
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=def trading_days
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=daily_dates
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=core/errors.py start_line=1 end_line=80
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=120 file_path=modules/sentiment/impl.py start_line=1
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=def read_phase
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=def write_phase
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[scripts/ core/] search_text=sig_run
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=as_of file_patterns=[scripts/selfcheck.py scripts/run.py]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=80 file_path=scripts/run.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=230 file_path=scripts/run.py start_line=160
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[tests/] search_text=trading_days
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=write_run_bundle
+[ocr]   ✔ code_search (4ms)
+[ocr] Plan completed for group "modules/__init__.py,modules/dip/__init__.py,modules/dip/impl.py,modules/dip/module.yaml,modules/sentiment/__init__.py,modules/sentiment/impl.py,modules/sentiment/module.yaml,modules/trend/__init__.py,modules/trend/impl.py,modules/trend/module.yaml"
+[ocr]   ▶ file_read file_path=core/module.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/limit_rules.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[tests/] search_text=clock=
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=10 file_path=migrations/0004_run_seq.sql start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=20 file_path=migrations/0005_run_seq_lease.sql start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0003_sig_run_as_of.sql start_line=1 end_line=10
+[ocr]   ✔ file_read (1ms)
+[ocr] Plan completed for group "scripts/run.py,scripts/selfcheck.py"
+[ocr]   ▶ file_read end_line=780 file_path=tests/test_run.py start_line=700
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=scripts/run.py start_line=230 end_line=347
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=phase file_patterns=[modules/sentiment/impl.py]
+[ocr]   ▶ file_read file_path=scripts/run.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ code_search (3ms)
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/module.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=combos/dsl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=modules/dip/impl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=modules/sentiment/impl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=table_info|schema_history|PRAGMA use_perl_regexp=true
+[ocr]   ✔ code_search (6ms)
+[ocr]   ▶ file_read end_line=240 file_path=modules/sentiment/impl.py start_line=150
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/analytics.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read start_line=575 end_line=740 file_path=tests/test_core.py
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ code_search file_patterns=[modules/dip/impl.py] search_text=trace
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=\.(now|today|utcnow)\(|\bnow\(|\btime\( use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=_wrap_sqlite
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[scripts/selfcheck.py] search_text=ModuleBase|warmup|degradable|impl use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=modules/sentiment/module.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=160 file_path=core/signal.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=160 file_path=core/context.py start_line=80
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=selector/engine.py
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_read file_path=selector/config.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[migrations/] search_text=CREATE TABLE
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read start_line=140 end_line=300 file_path=core/analytics.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0001_analytics.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=combo
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read start_line=150 end_line=260 file_path=scripts/selfcheck.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr] Round 2/2 added no new findings for group "migrations/0003_sig_run_as_of.sql,migrations/0004_run_seq.sql,migrations/0005_run_seq_lease.sql"; stopping early
+[ocr]   ▶ file_read start_line=100 end_line=320 file_path=core/analytics.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/limit_rules.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0003_sig_run_as_of.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=as_of file_patterns=[*.yaml *.md]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_core.py start_line=540 end_line=700
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=470 file_path=tests/test_core.py start_line=420
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[tests/test_run.py] search_text=combo
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=core/module.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[tests/test_run.py] search_text=def _run_py
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=category
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ code_search search_text=score_calibration|degradable
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read start_line=120 end_line=230 file_path=tests/test_run.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=templates/module/impl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read start_line=1 end_line=120 file_path=combos/dsl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[tests/test_run.py] search_text=sig_combo
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[tests/test_run.py] search_text="combos"
+[ocr]   ▶ file_read file_path=modules/sentiment/module.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=modules/trend/impl.py
+[ocr]   ✔ code_search (4ms)
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[tests/] search_text=sentiment|modules\. use_perl_regexp=true
+[ocr]   ✔ code_search (7ms)
+[ocr]   ▶ file_read end_line=307 file_path=combos/dsl.py start_line=180
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=combos/dip_with_gate.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=combos/trend_only.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_run.py start_line=575 end_line=710
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_run.py start_line=880 end_line=960
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=600 file_path=tests/test_run.py start_line=520
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_read file_path=tests/test_run.py start_line=247 end_line=340
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_run.py start_line=785 end_line=860
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ code_search search_text=/(Users|home|root)/[A-Za-z0-9_.-]+ use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=select\s+\* use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=(127\.0\.0\.1|localhost|0\.0\.0\.0):\d{2,5} use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=invalid_combo_config
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_find query_name=.md
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search file_patterns=[scripts/selfcheck.py] search_text=modules
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=warmup
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=load_limit_rules(
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[rules/] search_text=rules_data
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_find query_name=limit_rules
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read end_line=660 file_path=tests/test_run.py start_line=600
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_read end_line=870 file_path=tests/test_run.py start_line=800
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/__init__.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=universe.yaml file_patterns=[selector/universe.yaml]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=selector/universe.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=selector/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read end_line=545 file_path=tests/test_run.py start_line=455
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_find query_name=test_run
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search search_text=abandon_run
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=combos/dip_with_gate.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=combos/trend_only.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[migrations/0001_analytics.sql] search_text=sig_combo
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[tests/test_run.py] use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read start_line=55 end_line=85 file_path=migrations/0001_analytics.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=800 file_path=tests/test_run.py start_line=700
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[tests/] search_text=--as-of
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=535 file_path=tests/test_run.py start_line=505
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=lease_seconds
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=RUN_LEASE_SECONDS
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[*.py] search_text=read_phase
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=232 file_path=tests/test_run.py start_line=175
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=454 file_path=tests/test_run.py start_line=400
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_run.py start_line=540 end_line=640
+[ocr]   ✔ file_read (2ms)
+[ocr] Round 1/2 added no new findings for group "combos/__init__.py,combos/dip_with_gate.yaml,combos/dsl.py,combos/trend_only.yaml"; stopping early
+[ocr]   ▶ file_read end_line=490 file_path=tests/test_run.py start_line=420
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=MarketReader
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=_FallbackCalendarReader
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[core/] search_text=def write_phase
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=scripts/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=scripts/selector.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=410 file_path=tests/test_run.py start_line=340
+[ocr]   ✔ file_read (4ms)
+[ocr]   ▶ file_read end_line=340 file_path=tests/test_run.py start_line=280
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py start_line=1 end_line=120
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=warmup_days
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=as_of_in_future
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ code_search search_text=DQ-1|DQ_1|dq1|3000 use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_run.py start_line=300 end_line=420
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read start_line=120 end_line=237 file_path=modules/sentiment/impl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/module.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/limit_rules.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=scripts/run.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=cleanup_orphans(
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ code_search search_text=abandon_run(
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=allocate_run_id(
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=templates/module/module.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=templates/module/impl.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=combos/dsl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=combos/dip_with_gate.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=combos/trend_only.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[*.md] search_text=cleanup_orphans
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=daily_dates file_patterns=[*.md]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[*.md] search_text=run_id
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=warmup_days
+[ocr]   ✔ code_search (8ms)
+[ocr]   ▶ code_search search_text=score_calibration
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=validate_signal
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ code_search file_patterns=[core/analytics.py] use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=def run_combo file_patterns=[combos/dsl.py]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=290 file_path=core/analytics.py start_line=150
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=330 file_path=core/analytics.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=200 file_path=core/analytics.py start_line=100
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=500 file_path=core/analytics.py start_line=300
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=modules/sentiment/test_impl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=modules/dip/test_impl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=modules/trend/test_impl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=306 file_path=combos/dsl.py start_line=180
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=^def |^class |^@dataclass use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=756 file_path=tests/test_core.py start_line=699
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=selector/engine.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[core/analytics.py] search_text=self._conn.execute
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=DQ-1
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=run_date|ctx.date|as_of file_patterns=[modules/sentiment/impl.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=modules/sentiment/impl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_run.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=as_of=ctx\.|as_of=ctx.date|as_of = ctx use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=--as-of
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[*.md] search_text=as-of
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[core/errors.py] use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=954 file_path=tests/test_run.py start_line=500
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=category
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=score_calibration|pct_rank
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=core/__init__.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=combo_id|gate|nodes|output
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search text=无匹配
+[ocr]   ✔ code_search (0s)
+[ocr]   ▶ code_search text=limit_rules
+[ocr]   ✔ code_search (0s)
+[ocr]   ▶ code_search file_patterns=[*.py] search_text=select \* use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[*.py] use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=无匹配
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=limit_rules
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_selfcheck.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=rules/README.md
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_run.py start_line=900 end_line=954
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=100 file_path=tests/test_run.py start_line=25
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read end_line=330 file_path=tests/test_run.py start_line=240
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=700 file_path=tests/test_run.py start_line=530
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=930 file_path=tests/test_run.py start_line=780
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=modules/trend/module.yaml
+[ocr]   ✔ file_read (4ms)
+[ocr]   ▶ file_read file_path=modules/dip/module.yaml
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ code_search search_text=def _dip_db
+[ocr]   ✔ code_search (8ms)
+[ocr]   ▶ file_read file_path=core/module.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=selector/config.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_run.py start_line=120 end_line=198
+[ocr]   ✔ file_read (2ms)
+[ocr] Round 1/2 added no new findings for group "core/analytics.py,core/context.py,core/limit_rules.py,core/module.py"; stopping early
+[ocr]   ▶ code_search file_patterns=[modules/*/module.yaml] search_text=^id: use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=combos/__init__.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/limit_rules.py
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_find query_name=limit_rules
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=.py
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=scripts/selector.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_paths=[docs/ README.md *.md] search_text=rise_min|breakout_n|max_pct_from_ma20|ma_ref use_perl_regexp=true
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ file_find query_name=docs
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search search_text=combo_hash
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=templates/module/impl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=SCAN_PY_GLOBS|selfcheck file_patterns=[tests/*.py scripts/*.py]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=as_of=|\.as_of use_perl_regexp=true
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ file_read end_line=180 file_path=combos/dsl.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0001_analytics.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=combos/dip_with_gate.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=combos/trend_only.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=modules/sentiment/module.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=selector/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=.yaml
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ file_read end_line=60 file_path=modules/dip/impl.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=60 file_path=modules/trend/impl.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=scripts/run.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0001_analytics.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=ctx\.clock|\.clock
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=.gitignore
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=rules
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=tests/test_run.py start_line=1 end_line=120
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=contracts
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=class SelectorResult|pool: use_perl_regexp=true
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ code_search search_text=compute_run_params_hash
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read start_line=330 end_line=370 file_path=tests/test_core.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=135 file_path=selector/engine.py start_line=35
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr] Results written to ocr-report.json
+────────────────────────────────────────────────────────
+status=complete  files_reviewed=26  comments=10
+severity: low=5, medium=5
+tokens=10147571  elapsed=8m35s
+
+✓ 通过：26 个文件审过，critical,high 级别 0 条。
+  注意口径：这只说明「ocr 没报严重问题」，不等于代码合格——
+  官方承认其大 PR 召回低于通用 agent，是拿召回换精度。
+verdict=pass
+coverage=26
+blocked=0
+────────────────────────────────────────────────────────
+门禁结论：exit 0
