@@ -3,6 +3,7 @@
 -- feed_degraded PK 为 (feed, as_of, seq)：对 06 §3.4 (feed, as_of, level) 的修订
 --   ——同日同级别可多次出现（V16，同日 COOLING→RECOVERED→COOLING 不再撞键）。
 -- feed_conflict.diff_pct 中点对称式（V17，R-5 裁定 A 案），前提见列注释（V23）。
+-- CHECK 取值约束与 contracts/analytics/field_contract.yaml 对齐（门禁 #11；同 0001/0005 惯例）。
 BEGIN;
 CREATE TABLE IF NOT EXISTS feed_snapshot (
   feed          TEXT NOT NULL,
@@ -15,7 +16,8 @@ CREATE TABLE IF NOT EXISTS feed_snapshot (
   manifest_json TEXT NOT NULL,
   unit_price    REAL,
   fetched_at    TEXT NOT NULL,
-  PRIMARY KEY (feed, freq, bar_close_ts)
+  PRIMARY KEY (feed, freq, bar_close_ts),
+  CHECK (rows >= 0)
 );
 CREATE TABLE IF NOT EXISTS feed_degraded (
   feed          TEXT NOT NULL,
@@ -27,7 +29,9 @@ CREATE TABLE IF NOT EXISTS feed_degraded (
   to_source     TEXT,
   occurred_at   TEXT NOT NULL,
   recovered_at  TEXT,
-  PRIMARY KEY (feed, as_of, seq)
+  PRIMARY KEY (feed, as_of, seq),
+  CHECK (level IN ('PRIMARY','SECONDARY','DEGRADED','COOLING','RECOVERED')),
+  CHECK (seq >= 1)
 );
 CREATE TABLE IF NOT EXISTS feed_conflict (
   feed          TEXT NOT NULL,
@@ -37,6 +41,7 @@ CREATE TABLE IF NOT EXISTS feed_conflict (
   diff_pct      REAL NOT NULL,          -- |a−b|/((a+b)/2)；字段范围限非负（A 式前提），引入可为负字段前须重议公式
   hash_a        TEXT NOT NULL,
   hash_b        TEXT NOT NULL,
-  PRIMARY KEY (feed, as_of, symbol)
+  PRIMARY KEY (feed, as_of, symbol),
+  CHECK (diff_pct >= 0)
 );
 COMMIT;

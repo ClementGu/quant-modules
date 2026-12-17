@@ -48,20 +48,27 @@ def _require_int(data, key, where, path, minimum=None):
     return v
 
 
-def _check_credential_inline(source, idx, path):
+def _check_credential_inline(source, idx, path, where=""):
     """V18：任何凭据形态的键出现值本身 → feed_credential_inline。
 
-    判定：键名命中凭据正则（token/api_key/secret/...）且值非空非引用。
-    `credential_ref` 是唯一放行的引用键（值=引用名，非秘密）。
+    门禁 #8 两点收口：
+    (1) 递归进子 mapping（license.token 之类嵌套键同样拦截）；
+    (2) 空值判定用 is/== 显式三分（None / False / 空串），不再用
+        `v not in (None, "", False)` —— 那会把 0/0.0 与 False 混同放行。
+    `credential_ref` 仅在源顶层是唯一放行引用键；嵌套层出现凭据名键一律拒绝。
     """
     for k, v in source.items():
-        if k == _ALLOWED_CRED_REF:
+        sub = f"{where}.{k}" if where else k
+        if not where and k == _ALLOWED_CRED_REF:
             if not isinstance(v, str) or not v:
                 _fail(path, f"sources[{idx}].credential_ref 引用名必须为非空字符串")
             continue
-        if _CRED_KEY_RE.search(k) and v not in (None, "", False):
+        if isinstance(v, dict):
+            _check_credential_inline(v, idx, path, where=sub)
+            continue
+        if _CRED_KEY_RE.search(str(k)) and v is not None and v is not False and v != "":
             raise EnvError(
-                f"feed_credential_inline: sources[{idx}] 键 {k!r} 疑似凭据值直接入库，"
+                f"feed_credential_inline: sources[{idx}] 键 {sub!r} 疑似凭据值直接入库，"
                 "只允许 credential_ref 引用（凭据经环境变量/SecretRef 运行时获取）"
             )
 
@@ -70,10 +77,15 @@ def _validate_source(source, idx, path):
     if not isinstance(source, dict):
         _fail(path, f"sources[{idx}] 必须为 mapping")
     _check_credential_inline(source, idx, path)
+    # 门禁 #6：_SOURCE_REQUIRED 从死常量变为权威缺字段清单（后续逐项校验
+    # 是其类型化细化，二者同源于此列表，不会再漂移）
+    for k in _SOURCE_REQUIRED:
+        if k not in source:
+            _fail(path, f"sources[{idx}] 缺字段 {k}")
     provider = _require_str(source, "provider", f"sources[{idx}]", path)
     _require_int(source, "priority", f"sources[{idx}]", path, minimum=1)
     fs = source.get("freq_support")
-    if not isinstance(fs, list) or not all(isinstance(x, str) and x for x in fs):
+    if not isinstance(fs, list) or not fs or not all(isinstance(x, str) and x for x in fs):
         _fail(path, f"sources[{idx}].freq_support 必须为非空字符串数组")
     rl = source.get("rate_limit")
     if not isinstance(rl, dict):
@@ -120,8 +132,9 @@ def load_config(path):
         with open(path, encoding="utf-8") as f:
             raw = f.read()
         data = yaml.safe_load(raw) or {}
-    except yaml.YAMLError as e:
-        raise EnvError(f"feed_config_invalid:{path} 解析失败: {e}") from e
+    except (yaml.YAMLError, OSError, UnicodeDecodeError) as e:
+        # 门禁 #9：权限 denied(OSError)、非 UTF-8(UnicodeDecodeError) 不得逃逸裸异常
+        raise EnvError(f"feed_config_invalid:{path} 读取/解析失败: {type(e).__name__}: {e}") from e
     if not isinstance(data, dict):
         _fail(path, "顶层必须为 mapping")
 
@@ -156,7 +169,7 @@ def load_config(path):
     degrade = data.get("degrade")
     if not isinstance(degrade, dict):
         _fail(path, "degrade 必须为 mapping")
-    ft = _require_int(degrade, "fail_threshold", "degrade", path, minimum=1)
+    _require_int(degrade, "fail_threshold", "degrade", path, minimum=1)
     cb = _require_int(degrade, "cooling_base_min", "degrade", path, minimum=1)
     cm = _require_int(degrade, "cooling_max_min", "degrade", path, minimum=cb)
     tol = degrade.get("conflict_tolerance_pct")

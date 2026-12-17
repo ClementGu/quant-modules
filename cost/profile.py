@@ -69,6 +69,10 @@ def validate_profile(data, path):
     tiers = sl.get("tiers", [])
     if not isinstance(tiers, list):
         bad("slippage.tiers 必须为列表")
+    # 门禁 #13：vol_scaled 无档位 → compute 出 None 但 cost_complete=True，
+    # 「完整却算不出」自相矛盾 → 校验期即拒绝（none 模式允许空档）。
+    if sl["mode"] == "vol_scaled" and not tiers:
+        bad("slippage.mode=vol_scaled 必须提供非空 tiers（cost_complete 与可算性一致）")
     for i, t in enumerate(tiers):
         if not isinstance(t, dict):
             bad(f"slippage.tiers[{i}] 必须为 mapping")
@@ -91,7 +95,12 @@ def load_profiles(cost_dir):
     import hashlib
     import yaml
 
-    paths = sorted(p for p in os.listdir(cost_dir)
+    # 门禁 #2：目录缺失/非目录 → EnvError 契约，不放行裸 FileNotFoundError
+    try:
+        names = os.listdir(cost_dir)
+    except OSError as e:
+        raise EnvError(f"cost_profile_missing:{cost_dir} 目录不可读: {e}") from e
+    paths = sorted(p for p in names
                    if p.startswith("cost_profile") and p.endswith(".yaml"))
     if not paths:
         raise EnvError(f"cost_profile_missing:{cost_dir} 无任何 cost_profile*.yaml")
@@ -119,8 +128,9 @@ def select_profile(profiles, exec_date):
     """按 exec_date 取 effective_from ≤ exec_date 的最新一版；无覆盖 → EnvError(2)。"""
     if not _valid_date(exec_date):
         raise EnvError(f"cost_profile_invalid: exec_date 非日期 {exec_date!r}")
+    # 门禁 #14：不依赖调用方传入顺序——就地按 effective_from 升序选取
     chosen = None
-    for ef, path, data, sha in profiles:
+    for ef, path, data, sha in sorted(profiles, key=lambda x: x[0]):
         if ef <= exec_date:
             chosen = (ef, path, data, sha)
     if chosen is None:

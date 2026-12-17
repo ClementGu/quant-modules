@@ -353,6 +353,259 @@ def test_F6_degraded_record_single_clock_sample():
         assert occurred[:10] == as_of, (level, reason, as_of, occurred)
 
 
+# ================= 门禁 21 条 · 实现层修复回归（G 系列） =================
+
+import copy
+import yaml as _yaml  # noqa: E402
+
+
+def _write_cfg(mut):
+    fd, path = tempfile.mkstemp(suffix=".yaml")
+    os.close(fd)
+    cfg = copy.deepcopy(BASE_CFG)
+    mut(cfg)
+    with open(path, "w", encoding="utf-8") as f:
+        _yaml.safe_dump(cfg, f)
+    return path
+
+
+def test_G3_numeric_clock_full_stamp():
+    """门禁 #3：数字时钟下 occurred_at 必须保留时分（旧仅日期，跨事件不可排序）。"""
+    db = _mk_db()
+    try:
+        a = FakeSource(provider="A", bar_ts_list=TS1, fail_seq=["429"])
+        b = FakeSource(provider="B", bar_ts_list=TS1)
+        r, _ = _router({"A": a, "B": b}, clock=Clock(t=1797000000.0), db=db)
+        r.bars([("sz", "000001")], "s", "e", "1min")
+        row = sqlite3.connect(db).execute(
+            "SELECT as_of, occurred_at FROM feed_degraded").fetchone()
+        assert row and "T" in row[1] and len(row[1]) > 10, row
+        assert row[1][:10] == row[0], row
+    finally:
+        os.remove(db)
+
+
+def test_G5_conflict_upsert_refreshes_kept_source():
+    """门禁 #5：同键再冲突必须刷新 kept_source（旧 SET 漏列 → 行内与实际不符）。"""
+    db = _mk_db()
+    sink = SqliteFeedSink(db)
+    sink.write_conflict("bar_1m", "2026-12-17", "sz.000001", "A", 0.002, "h1", "h2")
+    sink.write_conflict("bar_1m", "2026-12-17", "sz.000001", "B", 0.004, "h3", "h4")
+    row = sqlite3.connect(db).execute(
+        "SELECT kept_source, diff_pct, hash_a FROM feed_conflict").fetchone()
+    sink.close()
+    os.remove(db)
+    assert row == ("B", 0.004, "h3"), row
+
+
+def test_G6_required_keys_wired_and_G7_empty_freq_rejected():
+    """门禁 #6/#7：_SOURCE_REQUIRED 接线生效；freq_support: [] 必须拒绝。"""
+    def drop_priority(cfg):
+        del cfg["feeds"][0]["sources"][0]["priority"]
+
+    p = _write_cfg(drop_priority)
+    try:
+        load_config(p)
+        assert False, "缺 priority 应 EnvError"
+    except EnvError as e:
+        assert "priority" in str(e)
+    finally:
+        os.remove(p)
+
+    def empty_freq(cfg):
+        cfg["feeds"][0]["sources"][0]["freq_support"] = []
+
+    p = _write_cfg(empty_freq)
+    try:
+        load_config(p)
+        assert False, "freq_support=[] 应 EnvError（all([]) 恒真旧洞）"
+    except EnvError as e:
+        assert "freq_support" in str(e)
+    finally:
+        os.remove(p)
+
+
+def test_G8_nested_and_zero_credential_rejected():
+    """门禁 #8：嵌套 license.token 拦截；token 值为 0/0.0 不再与 False 混同放行。"""
+    def nested(cfg):
+        cfg["feeds"][0]["sources"][0]["license"]["token"] = "abcd1234"
+
+    p = _write_cfg(nested)
+    try:
+        load_config(p)
+        assert False
+    except EnvError as e:
+        assert "feed_credential_inline" in str(e) and "license.token" in str(e)
+    finally:
+        os.remove(p)
+
+    def zeroval(cfg):
+        cfg["feeds"][0]["sources"][0]["api_key"] = 0
+
+    p = _write_cfg(zeroval)
+    try:
+        load_config(p)
+        assert False, "api_key=0 旧判定放行（0==False 混同）"
+    except EnvError as e:
+        assert "feed_credential_inline" in str(e)
+    finally:
+        os.remove(p)
+
+
+def test_G9_non_utf8_and_unreadable_env_error():
+    """门禁 #9：非 UTF-8 文件 → EnvError(2)，不再逃逸 UnicodeDecodeError。"""
+    fd, path = tempfile.mkstemp(suffix=".yaml")
+    with os.fdopen(fd, "wb") as f:
+        f.write(b"\xff\xfe\x00not-utf8")
+    try:
+        load_config(path)
+        assert False
+    except EnvError as e:
+        assert "feed_config_invalid" in str(e)
+    finally:
+        os.remove(path)
+
+
+def test_G11_check_constraints_enforced():
+    """门禁 #11：0008 CHECK 与 field_contract 对齐——非法枚举/负值必须被拒。"""
+    con = sqlite3.connect(":memory:")
+    con.executescript(open(os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "migrations", "0008_feed.sql"), encoding="utf-8").read())
+    try:
+        con.execute("INSERT INTO feed_degraded VALUES('f','d',1,'BOGUS','r',NULL,NULL,'t',NULL)")
+        assert False, "非法 level 应被 CHECK 拒绝"
+    except sqlite3.IntegrityError:
+        pass
+    try:
+        con.execute("INSERT INTO feed_conflict VALUES('f','d','s','A',-0.1,'h','h')")
+        assert False, "负 diff_pct 应被 CHECK 拒绝"
+    except sqlite3.IntegrityError:
+        pass
+    try:
+        con.execute("INSERT INTO feed_snapshot VALUES('f','1min','ts',NULL,'h',NULL,-1,'m',NULL,'t')")
+        assert False, "负 rows 应被 CHECK 拒绝"
+    except sqlite3.IntegrityError:
+        pass
+
+
+def test_G10_G17_freq_support_dataerror_and_cross_section():
+    """门禁 #10/#17：无源支持 freq → DataError(1)；分钟 cross_section → DataError(1)。"""
+    from core.context import Bar
+    from core.errors import DataError
+    from feed.router import FeedMarketReader
+
+    class Only1d(FakeSource):
+        def fetch(self, symbols, start, end, freq):
+            return [Bar(market=s[0], code=s[1], date="2026-12-17", open=self.price,
+                        high=self.price, low=self.price, close=self.price,
+                        volume=self.volume, amount_cents=self.amount_cents)
+                    for s in symbols]
+
+    cfg = copy.deepcopy(BASE_CFG)
+    cfg["feeds"][0]["sources"][0]["freq_support"] = ["1d"]
+    cfg["feeds"][0]["sources"][1]["freq_support"] = ["1d"]
+    db = _mk_db()
+    try:
+        r, _ = _router({"A": Only1d(provider="A"), "B": Only1d(provider="B")}, cfg=cfg, db=db)
+        try:
+            r.bars([("sz", "000001")], "s", "e", "1min")
+            assert False, "1min 无源支持应 DataError"
+        except DataError as e:
+            assert "feed_freq_unsupported" in str(e) and e.code == 1
+        rd = FeedMarketReader(base_reader=None, router=r)
+        try:
+            rd.cross_section("2026-12-17", ["close"], freq="1min")
+            assert False
+        except DataError as e:
+            assert "feed_cross_section_unsupported" in str(e) and e.code == 1
+    finally:
+        os.remove(db)
+
+
+def test_G16_snapshot_upsert_refreshes_price():
+    """门禁 #16：重跑同键必须刷新 unit_price/version/uri（旧保首写值）。"""
+    db = _mk_db()
+    sink = SqliteFeedSink(db)
+    sink.write_snapshot("bar_1m", "1min", "ts", "v1", "h1", None, 2, "{}", 0.1, "t1")
+    sink.write_snapshot("bar_1m", "1min", "ts", "v2", "h2", None, 2, "{}", 0.2, "t2")
+    row = sqlite3.connect(db).execute(
+        "SELECT version, hash, unit_price, fetched_at FROM feed_snapshot").fetchone()
+    sink.close()
+    os.remove(db)
+    assert row == ("v2", "h2", 0.2, "t2"), row
+
+
+def test_G19_minute_as_of_caps_rows():
+    """门禁 #19：分钟路径 as_of 必须截断（旧整段忽略——PIT 泄漏未来分钟行）。"""
+    from feed.router import FeedMarketReader
+    db = _mk_db()
+    try:
+        srcs = _ok_sources(ts=TS1)  # bar 时间戳在 2026-12-17
+        r, _ = _router(srcs, db=db)
+        rd = FeedMarketReader(base_reader=None, router=r)
+        assert len(rd.bars("sz", "000001", "s", "e", "1min", as_of="2026-12-16")) == 0
+        assert len(rd.bars("sz", "000001", "s", "e", "1min", as_of="2026-12-17")) == 2
+        assert len(rd.bars("sz", "000001", "s", "e", "1min")) == 2   # 实时不截
+    finally:
+        os.remove(db)
+
+
+def test_G20_license_and_manifest_propagate():
+    """门禁 #20：FeedResult.license 透传双标志；manifest 记 no_raw_display。"""
+    db = _mk_db()
+    try:
+        srcs = _ok_sources()
+        r, sink = _router(srcs, db=db)
+        res = r.bars([("sz", "000001")], "s", "e", "1min")
+        assert res.license == {"no_redistribute": True, "no_raw_display": True}, res.license
+        mani = sqlite3.connect(db).execute(
+            "SELECT manifest_json FROM feed_snapshot").fetchone()[0]
+        assert '"no_raw_display":true' in mani and '"no_redistribute":true' in mani, mani
+    finally:
+        os.remove(db)
+
+
+def test_G21_none_branch_conflict_semantics():
+    """门禁 #21：双侧缺值不算冲突（旧记 0.0 假冲突行）；单侧缺值恒 2.0 留痕。"""
+    from core.context import Bar
+
+    class NoneSide(FakeSource):
+        vol = None
+
+        def fetch(self, symbols, start, end, freq):
+            return [Bar(market=s[0], code=s[1], date=ts, open=self.price, high=self.price,
+                        low=self.price, close=self.price, volume=self.vol,
+                        amount_cents=self.amount_cents)
+                    for ts in self.bar_ts_list for s in symbols]
+
+    # field_map 不含 volume → 校验层不拦（设计允许省略），None 抵达冲突层
+    cfg = copy.deepcopy(BASE_CFG)
+    for sc in cfg["feeds"][0]["sources"]:
+        del sc["field_map"]["volume"]
+    db = _mk_db()
+    try:
+        a = NoneSide(provider="A", bar_ts_list=TS1)
+        b = NoneSide(provider="B", bar_ts_list=TS1)
+        r, _ = _router({"A": a, "B": b}, cfg=cfg, db=db)
+        res = r.bars([("sz", "000001")], "s", "e", "1min")
+        assert "feed_conflict" not in res.degraded_reasons, "双 None 不算冲突"
+        assert sqlite3.connect(db).execute(
+            "SELECT COUNT(*) FROM feed_conflict").fetchone()[0] == 0
+        # 单侧 None：必须按 2.0 记冲突留痕
+        a2 = NoneSide(provider="A", bar_ts_list=TS1); a2.vol = 100
+        b2 = NoneSide(provider="B", bar_ts_list=TS1); b2.vol = None
+        db2 = _mk_db()
+        r2, _ = _router({"A": a2, "B": b2}, cfg=cfg, db=db2)
+        res2 = r2.bars([("sz", "000001")], "s", "e", "1min")
+        assert "feed_conflict" in res2.degraded_reasons
+        rows = sqlite3.connect(db2).execute("SELECT diff_pct FROM feed_conflict").fetchall()
+        assert rows and all(x[0] == 2.0 for x in rows), rows
+        os.remove(db2)
+    finally:
+        os.remove(db)
+
+
 def test_repo_feed_yaml_loads_and_migrations_idempotent():
     """仓库自带 feed.yaml 必须能通过自身 schema 校验；0008 双跑幂等。"""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

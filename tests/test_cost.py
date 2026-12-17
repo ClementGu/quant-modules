@@ -127,6 +127,51 @@ def test_profile_validation_negatives():
     expect(b, "tiers[0]")
 
 
+def test_G1_round_half_up_digits_param_removed():
+    """门禁 #1：digits 参数移除（分口径唯一，digits>0 截断属误用诱导面）。"""
+    import inspect
+    from cost.model import round_half_up as rhu
+    assert list(inspect.signature(rhu).parameters) == ["x"]
+
+
+def test_G2_missing_cost_dir_is_env_error():
+    """门禁 #2：cost_dir 缺失/非目录 → EnvError(2)，不放行裸 OSError。"""
+    try:
+        load_profiles("/nonexistent_cost_dir_zz")
+        assert False
+    except EnvError as e:
+        assert "cost_profile_missing" in str(e) and e.code == 2
+
+
+def test_G13_vol_scaled_requires_tiers():
+    """门禁 #13：mode=vol_scaled 且 tiers 空/缺失 → 校验期 EnvError
+    （旧可入库且 cost_complete=True，但 compute 算不出滑点）。"""
+    base = _ship()
+    for bad_slippage in ({"mode": "vol_scaled"},
+                         {"mode": "vol_scaled", "tiers": []}):
+        try:
+            validate_profile({**base, "slippage": bad_slippage}, "<t>")
+            assert False, f"应拒绝 {bad_slippage}"
+        except EnvError as e:
+            assert "tiers" in str(e)
+    # none 模式允许空 tiers
+    validate_profile({**base, "slippage": {"mode": "none", "tiers": []}}, "<t>")
+
+
+def test_G14_select_profile_order_independent():
+    """门禁 #14：select 不依赖入参顺序（旧实现假定已排序）。"""
+    mk = lambda ef: (ef, f"<p{ef}>", {"version": ef}, "sha")
+    unsorted = [mk("2026-12-01"), mk("2025-01-01"), mk("2026-06-01")]
+    got = select_profile(unsorted, "2026-08-15")
+    assert got[0] == "2026-06-01", got
+    # 2024-06-01 早于全部 effective_from → 无覆盖 EnvError（倒序入参同判）
+    try:
+        select_profile(list(reversed(unsorted)), "2024-06-01")
+        assert False
+    except EnvError as e:
+        assert "cost_profile_uncovered" in str(e)
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

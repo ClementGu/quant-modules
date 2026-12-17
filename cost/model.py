@@ -11,10 +11,13 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 
-def round_half_up(x, digits=0):
-    """ROUND_HALF_UP（.5 进位），避免银行家舍入；金额以分为单位取整。"""
-    q = Decimal(10) ** -digits if digits else Decimal(1)
-    return int((Decimal(str(x)).quantize(q, rounding=ROUND_HALF_UP)))
+def round_half_up(x):
+    """ROUND_HALF_UP（.5 进位）取整到分（int cents），避免银行家舍入。
+
+    门禁 #1：不提供 digits——金额口径恒为分；此前 digits>0 路径
+    int() 截断小数，属误用诱导面，直接移除（无调用方使用）。
+    """
+    return int(Decimal(str(x)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
 def _slippage_bps(tiers, gross_cents):
