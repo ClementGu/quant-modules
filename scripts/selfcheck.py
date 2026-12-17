@@ -20,6 +20,15 @@ SCAN_PY_GLOBS = [
     "modules/*/*.py",
     "scripts/run.py",
     "scripts/selector.py",
+    # 第4单（设计 v2.3 §9）：回测与操作层纳入同一套扫描；目录不存在时 glob 为空，规则不生效
+    "core/backtest/*.py",
+    "scripts/backtest.py",
+    "ops/*.py",
+    "ops/adapters/*.py",
+    "scripts/ops.py",
+    # 第4单千问接手：S12/S13 的扫描目录接入（设计 §9；豆包分支只写了 S10/S11/S15）
+    "feed/*.py",
+    "cost/*.py",
 ]
 
 # §7-1：设计原文正则的尾部 \b 在 * 后要求右侧为单词字符，而真实 SQL 的 SELECT * FROM 在 * 后是空格，
@@ -291,6 +300,126 @@ def check_field_contract(files, missing, violations):
     if ddl_cols != fields:
         violations.append(f"DDL sig 列与 field_contract 不一致: {ddl_cols ^ fields}")
 
+    # 第4单（设计 v2.3 §3.9）：每张表主键须在字段表内；回测四表的建表语句须与契约逐列一致
+    for table, spec in contract["tables"].items():
+        table_fields = set(spec.get("fields") or {})
+        if not set(spec.get("pk") or []) <= table_fields:
+            violations.append(f"field_contract {table} 主键不在字段表内: {set(spec['pk']) - table_fields}")
+    m6_path = os.path.join(analytics._MIGRATIONS_DIR, "0006_backtest.sql")
+    if not os.path.isfile(m6_path):
+        missing.append("migrations/0006_backtest.sql")
+        return
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(_read(m6_path))
+    for table in ("bt_run", "bt_day", "bt_trade", "bt_metric"):
+        ddl_cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        spec6 = (contract.get("tables") or {}).get(table)
+        if spec6 is None:   # 门禁 P19：契约缺表/改名 → 明确违规，不再 KeyError 崩栈
+            violations.append(f"field_contract 缺表 {table}（bt 迁移列核对无法进行）")
+            continue
+        contract_cols = set(spec6.get("fields") or {})
+        if ddl_cols != contract_cols:
+            violations.append(f"DDL {table} 列与 field_contract 不一致: {ddl_cols ^ contract_cols}")
+    conn.close()
+
+
+def _calls_named(tree, name):
+    """遍历 tree，产出 (调用节点, 它所在的各层循环/异常处理节点)。"""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            called = func.attr if isinstance(func, ast.Attribute) else (func.id if isinstance(func, ast.Name) else "")
+            if called == name:
+                yield node
+
+
+def _inside_loop_or_try(tree, target):
+    """target 是否处在 For / While / Try 节点内部。"""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.For, ast.While, ast.Try)):
+            for sub in ast.walk(node):
+                if sub is target and sub is not node:
+                    return True
+    return False
+
+
+def check_ops_place_scope(files, missing, violations):
+    """S10：ops/ 内除 adapters/ 外不得出现 place( 调用（下单只能经适配器）。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("ops/") or rel.startswith("ops/adapters/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue  # 语法错误已由 check_clocks 上报
+        if any(True for _ in _calls_named(tree, "place")):
+            violations.append(f"{rel}: S10 操作层直接调用 place(")
+
+
+def check_adapters_no_retry(files, missing, violations):
+    """S11：ops/adapters/ 内不得重试下单：place( 不得在循环或异常处理块内，不得出现 retry 命名。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("ops/adapters/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue
+        for call in _calls_named(tree, "place"):
+            if _inside_loop_or_try(tree, call):
+                violations.append(f"{rel}: S11 place( 位于循环或异常处理块内（疑似重试）")
+        for node in ast.walk(tree):
+            names = [getattr(node, "name", None), getattr(node, "id", None),
+                     getattr(node, "attr", None)]                      # self.retry=0 形态
+            if isinstance(node, ast.keyword):
+                names.append(node.arg)                                 # place(retry=…) 形态
+            if isinstance(node, ast.arg):
+                names.append(node.arg)                                 # def place(…, retry=0) 形参
+            hit = [n for n in names if isinstance(n, str) and "retry" in n.lower()]
+            if hit:
+                violations.append(f"{rel}: S11 适配器出现 retry 命名 {hit[0]!r}")
+
+
+def check_backtest_no_reader_wrap(files, missing, violations):
+    """S15：core/backtest/ 内不得包装行情读取器并改写读取起始日期（回测必须读到起点之前的历史）。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("core/backtest/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue
+        for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
+            for fn in cls.body:
+                if not (isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and fn.name in ("bars", "cross_section", "trading_days")):   # 门禁 P35：async def 同扫
+                    continue
+                args = {a.arg for a in list(fn.args.args) + list(fn.args.posonlyargs)
+                        + list(fn.args.kwonlyargs)}   # 门禁 P4：kw-only/pos-only 形参同扫
+                if "start" not in args:
+                    continue
+                def _hits_start(tg):
+                    if isinstance(tg, ast.Name):
+                        return tg.id == "start"
+                    if isinstance(tg, (ast.Tuple, ast.List)):          # start, end = … 元组目标
+                        return any(_hits_start(e) for e in tg.elts)
+                    return False
+                for node in ast.walk(fn):
+                    tgs = []
+                    if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                        tgs = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    elif isinstance(node, ast.NamedExpr):              # (start := …)
+                        tgs = [node.target]
+                    elif isinstance(node, ast.For):                    # for start in …
+                        tgs = [node.target]
+                    elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+                        tgs = [node.optional_vars]
+                    if any(_hits_start(t) for t in tgs):
+                            violations.append(f"{rel}: S15 {cls.name}.{fn.name} 改写了读取起始日期 start")
+
 
 def check_hardcoded(files, missing, violations):
     for f in files:
@@ -303,6 +432,64 @@ def check_hardcoded(files, missing, violations):
             violations.append(f"{_relpath(f)}: 硬编码端口")
 
 
+def check_feed_no_raw_persist(files, missing, violations):
+    """S12：feed/ 内 fetch 取回的原始 bar 变量直接流入 execute(/print( → 拦。
+
+    [推断] v1 判据为「同一名字直传」级污点（fetch 结果先赋给变量、该变量再原样
+    作为 execute/print 实参）；经 _bars_hash 等派生函数后传入不算违规——摘要正是
+    设计允许的落库形态。跨别名传播的深层数据流不在本规则射程（记已知限制）。
+    """
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("feed/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue
+        tainted = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) \
+                    and isinstance(node.value.func, ast.Attribute) and node.value.func.attr == "fetch":
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        tainted.add(t.id)
+        if not tainted:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            fname = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+            if fname not in ("execute", "print"):
+                continue
+            def _flat(xs):
+                for x in xs:
+                    if isinstance(x, (ast.Tuple, ast.List)):
+                        yield from _flat(x.elts)
+                    else:
+                        yield x
+            args = list(_flat(list(node.args) + [kw.value for kw in node.keywords]))
+            if any(isinstance(a, ast.Name) and a.id in tainted for a in args):
+                violations.append(f"{rel}: S12 fetch 原始 bar {getattr([a for a in args if isinstance(a, ast.Name) and a.id in tainted][0], 'id', '')!r} 直接流入 {fname}(")
+                break
+
+
+def check_cost_no_rate_literals(files, missing, violations):
+    """S13：cost/ 内出现费率数值字面量（0<v<1 浮点）→ 拦；费率只能来自 profile。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("cost/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, float) and 0 < node.value < 1:
+                violations.append(f"{rel}: S13 出现疑似费率字面量 {node.value!r}（费率一律来自 cost_profile）")
+
+
 CHECKS = [
     check_select_star,
     check_clocks,
@@ -312,6 +499,12 @@ CHECKS = [
     check_module_yaml,
     check_field_contract,
     check_hardcoded,
+    # 第4单（设计 v2.3 §9）S10 / S11 / S15；S14 由 check_clocks 覆盖新增的扫描目录
+    check_ops_place_scope,
+    check_adapters_no_retry,
+    check_backtest_no_reader_wrap,
+    check_feed_no_raw_persist,
+    check_cost_no_rate_literals,
 ]
 
 

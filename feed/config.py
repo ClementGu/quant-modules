@@ -63,14 +63,24 @@ def _check_credential_inline(source, idx, path, where=""):
             if not isinstance(v, str) or not v:
                 _fail(path, f"sources[{idx}].credential_ref 引用名必须为非空字符串")
             continue
+        # 门禁 P39：凭据键名判定先行——非空容器（dict/list）值同样拒绝，堵住
+        # `token: {value: "x"}` 递归绕过；list 元素递归扫描（headers: [{token: …}]）。
+        if _CRED_KEY_RE.search(str(k)):
+            empty = (v is None or v is False or v == ""
+                     or (isinstance(v, (dict, list, tuple)) and len(v) == 0))
+            if not empty:
+                raise EnvError(
+                    f"feed_credential_inline: sources[{idx}] 键 {sub!r} 疑似凭据值直接入库，"
+                    "只允许 credential_ref 引用（凭据经环境变量/SecretRef 运行时获取）"
+                )
+            continue
         if isinstance(v, dict):
             _check_credential_inline(v, idx, path, where=sub)
             continue
-        if _CRED_KEY_RE.search(str(k)) and v is not None and v is not False and v != "":
-            raise EnvError(
-                f"feed_credential_inline: sources[{idx}] 键 {sub!r} 疑似凭据值直接入库，"
-                "只允许 credential_ref 引用（凭据经环境变量/SecretRef 运行时获取）"
-            )
+        if isinstance(v, (list, tuple)):
+            for i2, item in enumerate(v):
+                if isinstance(item, dict):
+                    _check_credential_inline(item, idx, path, where=f"{sub}[{i2}]")
 
 
 def _validate_source(source, idx, path):
@@ -165,6 +175,11 @@ def load_config(path):
             if src["priority"] in priorities:
                 _fail(path, f"feeds[{i}] priority 重复: {src['priority']}")
             priorities.add(src["priority"])
+
+    # 门禁 P40：V18 扫描范围扩到文档级——顶层与 feeds[i]（sources 之外）的凭据键同拦
+    _check_credential_inline({k: v for k, v in data.items() if k != "feeds"}, -1, path)
+    for i, feed in enumerate(feeds):
+        _check_credential_inline({k: v for k, v in feed.items() if k != "sources"}, i, path)
 
     degrade = data.get("degrade")
     if not isinstance(degrade, dict):

@@ -1,0 +1,11 @@
+# 第4单设计 v2.4 §4.4：R1~R3 阈值单一真相源（代码不写死）。值属 [待核] 默认，主人可改。
+profiles: [conservative, balanced, aggressive]
+single_max_pct: 0.25          # R1 单票持仓市值 ≤ equity×该值
+gross_max_pct: 0.80           # R2 总持仓市值上限
+max_orders_per_day: 8         # R3 当日委托笔数
+participation_max: 0.05       # R11 委托金额 ≤ 当日已成交额×该值
+max_price_deviation_pct: 0.03 # R12 现价相对计划价偏离
+confirm_window_s: 180         # 人工闸 per_order 确认窗口（06 §6.1）
+risk2_streak_break: 3         # 熔断触发2：闸二连续拒绝阈值
+cooldown_min: 30              # 复位冷却（§5.3 [推断]）
+intent_ttl_days: 1            # 意图有效期（执行日起）

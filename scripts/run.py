@@ -2,12 +2,10 @@
 
 import argparse
 import hashlib
-import importlib
 import json
 import os
 import subprocess
 import sys
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -15,9 +13,8 @@ from core import AnalyticsStore, DataError, EnvError, ExitCode, QuantError, Sqli
 from core.analytics import compute_run_params_hash
 from core.context import Ctx, system_now
 from core.limit_rules import load_limit_rules, limit_rules_hash
-from core.module import load_module_yaml
+from core.pipeline import PipelineConfig, discover_modules, generate_day, load_combos
 from core.signal import canonical_json, module_params_hash
-from combos.dsl import run_combo
 from selector.config import canonical_yaml as selector_canonical_yaml
 from selector.config import load_config as load_selector_config
 from selector.engine import apply_selector
@@ -79,6 +76,25 @@ def _probe_limit_rules(market_db, explicit):
     raise EnvError("repo_root_not_found: 无法从 market.db 逐级向上定位含 migrations/ 的仓库根")
 
 
+class _TablePhaseSource:
+    """实盘的阶段来源（第4单设计 §2.2）：把 sentiment 结果写入 sig_phase 后回读该表。
+
+    与改造前 run.py 的读表路径一致：读不到行 → EnvError(2) gate_phase_missing。
+    """
+
+    def __init__(self, store, run_id, date):
+        self._store = store
+        self._run_id = run_id
+        self._date = date
+
+    def resolve(self, phase_result) -> str:
+        self._store.write_phase(
+            self._run_id, self._date, phase_result.phase,
+            phase_result.inputs_hash, phase_result.thresholds_json,
+        )
+        return self._store.read_phase(self._run_id, self._date)
+
+
 def _dq(market, run_date, as_of):
     """§6.2 DQ 前置：DQ-1/2/3 不过 → DataError(1)。"""
     # 门禁提示：DQ-1 同样受 --as-of PIT 封顶（与 DQ-2/3 及后续所有读取一致），否则 as_of<run_date 时
@@ -97,52 +113,6 @@ def _dq(market, run_date, as_of):
     valid = sum(1 for a in attrs if a.board in VALID_BOARDS)
     if valid / total != 1.0:
         raise DataError(f"DQ-3 失败: board 合法占比 {valid / total:.4f} != 1.0")
-
-
-def _discover_modules():
-    mods = {}
-    base = os.path.join(REPO_ROOT, "modules")
-    for name in sorted(os.listdir(base)):
-        yaml_path = os.path.join(base, name, "module.yaml")
-        if os.path.isfile(yaml_path):
-            mods[name] = load_module_yaml(yaml_path)
-    return mods
-
-
-def _run_module(cfg, ctx):
-    mod = importlib.import_module(f"modules.{cfg.id}.impl")
-    cls = getattr(mod, "Module")
-    instance = cls(cfg)
-    t0 = time.perf_counter()
-    result = instance.run(ctx)
-    cost_ms = int((time.perf_counter() - t0) * 1000)
-    return result, cost_ms
-
-
-def _load_combos(combo_dir):
-    import yaml
-    if not os.path.isdir(combo_dir):
-        raise EnvError(f"combo 目录缺失: {combo_dir}")
-    combos = []
-    for fname in sorted(os.listdir(combo_dir)):
-        if not fname.endswith(".yaml"):
-            continue
-        path = os.path.join(combo_dir, fname)
-        with open(path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-        if not isinstance(data, dict) or "combo_id" not in data:
-            raise EnvError(f"combo 配置非法: {path}")
-        combos.append(data)
-    return combos
-
-
-def _combo_hash(combo_dir):
-    raw = []
-    for fname in sorted(os.listdir(combo_dir)):
-        if fname.endswith(".yaml"):
-            with open(os.path.join(combo_dir, fname), "rb") as f:
-                raw.append(f.read())
-    return hashlib.sha256(b"".join(raw)).hexdigest()
 
 
 def main(argv=None) -> int:
@@ -215,17 +185,23 @@ def main(argv=None) -> int:
             # 3.3 分配 run_id（在 sentiment 之前；run_id 前缀 = resolved as_of）
             run_id = store.allocate_run_id(as_of)
 
-            mods = _discover_modules()
+            mods = discover_modules(REPO_ROOT)
             sentiment_cfg = mods.pop("sentiment", None)
             if sentiment_cfg is None:
                 raise EnvError("modules/sentiment/module.yaml 缺失")
-
             # 3.5 ~ 5：sig_phase/module_run 已提交而 sig_run 未落的窗口——任一失败立即 abandon
             # （删本 run 的 3.5 行 + 关租约），不等租约过期；清理失败不掩盖原异常（C-v3.2.10-1）。
             try:
+                # combo 读取在 run_id 分配之后：解析失败同样走 abandon，不留 open 租约
+                combos, combo_hash = load_combos(args.combo_dir)
+                pipe_cfg = PipelineConfig(
+                    selector_cfg=sel_cfg, modules=mods, sentiment_cfg=sentiment_cfg,
+                    combos=combos, combo_hash=combo_hash,
+                    limit_pct_by_board=rules, limit_rules_hash=lr_hash,
+                )
                 return _run_tail(
                     args, store, market, ctx, run_id, run_date, as_of, started_at, code_version,
-                    lr_hash, sel_cfg, result, mods, sentiment_cfg,
+                    lr_hash, sel_cfg, result, pipe_cfg,
                 )
             except Exception:
                 # 门禁提示：不只 QuantError——模块实现 ImportError/AttributeError、YAML 解析错等
@@ -247,72 +223,54 @@ def main(argv=None) -> int:
 
 
 def _run_tail(args, store, market, ctx, run_id, run_date, as_of, started_at,
-              code_version, lr_hash, sel_cfg, result, mods, sentiment_cfg) -> int:
-    """§6.1 步骤 3.5 ~ 6。拆出以便 main 用 try/except 在失败时 abandon_run（C-v3.2.10-1）。"""
-    # 3.5 sentiment 独立事务
-    s_res, s_cost = _run_module(sentiment_cfg, ctx)
-    store.write_phase(run_id, run_date, s_res.phase, s_res.inputs_hash, s_res.thresholds_json)
-    store.write_module_run(run_id, "sentiment", "ok", s_cost, "1d", "1d", 0)
+              code_version, lr_hash, sel_cfg, result, pipe_cfg) -> int:
+    """§6.1 步骤 3.5 ~ 6。拆出以便 main 用 try/except 在失败时 abandon_run（C-v3.2.10-1）。
 
-    # 4. 其余模块
-    module_signals = {}
-    module_runs = []
-    for module_id, cfg in sorted(mods.items()):
-        sigs, cost = _run_module(cfg, ctx)
-        module_signals[module_id] = sigs
-        module_runs.append((module_id, "ok", cost, "1d", "1d", 0))
-    # series 算子需要 runners + ctx（子 Ctx 由 DSL 构造），否则 series 节点永不可达（门禁提示）
-    runners = {
-        module_id: (lambda c, _cfg=cfg: _run_module(_cfg, c)[0])
-        for module_id, cfg in mods.items()
-    }
+    计算段只调 generate_day（单内核，第4单设计 §2）；本函数负责落库与输出。
+    """
+    day = generate_day(
+        market, run_date, as_of, pipe_cfg, result,
+        _TablePhaseSource(store, run_id, run_date),
+        clock=system_now(), degraded_seed=ctx.degraded_reasons,
+    )
+    # 3.5 sentiment 的 module_run 行：保持「独立事务、先于 sig_run 提交」的原有行为
+    for module_id, m_status, cost_ms, min_freq, used_freq, partial in day.module_runs:
+        if module_id == "sentiment":
+            store.write_module_run(run_id, module_id, m_status, cost_ms, min_freq, used_freq, partial)
+            break
+    else:
+        raise DataError("pipeline_result_invalid: 结果里缺少 sentiment 的 module_run 行")
+    module_runs = [r for r in day.module_runs if r[0] != "sentiment"]
 
-    # 4b. combos
-    combos = _load_combos(args.combo_dir)
-    combo_rows = []
-    combo_summary = []
-    for combo in combos:
-        gate_cfg = combo.get("gate")
-        phase = None
-        if gate_cfg:
-            phase = store.read_phase(run_id, run_date)
-        combo_signals = run_combo(combo, module_signals, phase=phase, runners=runners, ctx=ctx)
-        # C-v3.2.9-2：gate 阻断是正常业务判定（非 degraded、非错误）——该 combo
-        # sig_combo 落 0 行 + audit_log 记 combo_gate_blocked + stdout combos[].gate_blocked=true。
-        gate_blocked = bool(gate_cfg) and phase not in gate_cfg.get("allow", [])
-        for s in combo_signals:
-            combo_rows.append((
-                combo["combo_id"], s.market, s.code, s.date, s.direction,
-                s.score, s.confidence, canonical_json(s.trace or []),
-            ))
-        if gate_blocked:
+    # 4b. combos：gate 阻断审计（C-v3.2.9-2）。
+    # sig_combo 只落每行前 8 个元素；第 9 个行级哈希由内核产出、不进 sig_combo（表结构不变）。
+    for item, allow in zip(day.combo_summary, day.combo_gate_allow):
+        if item["gate_blocked"]:
             # audit_log 现表结构（0002 后）PK 为自增代理键 id，多 combo 同 tick 阻断
             # 各自落独立行、互不撞 PK（旧 (ts,actor,action) 复合主键才会撞）。
             store.write_audit(
-                "run", "combo_gate_blocked", combo["combo_id"],
+                "run", "combo_gate_blocked", item["combo_id"],
                 canonical_json({
-                    "combo_id": combo["combo_id"],
-                    "phase": phase,
-                    "allow": gate_cfg.get("allow", []),
+                    "combo_id": item["combo_id"],
+                    "phase": item["phase"],
+                    "allow": allow,
                 }),
             )
-        combo_summary.append({
-            "combo_id": combo["combo_id"],
-            "top_n": len(combo_signals),
-            "phase": phase,
-            "gate_blocked": gate_blocked,
-        })
+    if any(len(row) != 9 for row in day.combo_rows):
+        raise DataError("pipeline_result_invalid: combo_rows 每行须为 9 元素")
+    combo_rows = [row[:8] for row in day.combo_rows]
 
-    all_signals = [s for v in module_signals.values() for s in v]
-    module_hashes = {m: module_params_hash(cfg.params) for m, cfg in mods.items()}
-    module_hashes["sentiment"] = module_params_hash(sentiment_cfg.params)
-    combo_hash = _combo_hash(args.combo_dir)
+    all_signals = [s for v in day.module_signals.values() for s in v]
+    module_hashes = {m: module_params_hash(cfg.params) for m, cfg in pipe_cfg.modules.items()}
+    module_hashes["sentiment"] = module_params_hash(pipe_cfg.sentiment_cfg.params)
+    combo_hash = pipe_cfg.combo_hash
     config_hash = hashlib.sha256(
         selector_canonical_yaml(sel_cfg).encode("utf-8")
     ).hexdigest()
     run_params_hash = compute_run_params_hash(
         module_hashes, combo_hash, market.data_as_of, lr_hash, code_version)
-    degraded = sorted(set(ctx.degraded_reasons))
+    degraded = list(day.degraded_reasons)
+    combo_summary = list(day.combo_summary)
     status = "degraded" if degraded else "ok"
 
     # 5. 单事务落 sig_run/sig/module_run/sig_combo/universe_audit/universe_pool（任一失败全回滚）

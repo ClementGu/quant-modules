@@ -635,6 +635,72 @@ def test_G21_none_branch_conflict_semantics():
         os.remove(db)
 
 
+def test_P38_backoff_escalates_across_cooling_cycles():
+    """门禁 P38：同一源第二轮故障的冷却必须从 2×base 起（旧实现恢复清 _cooling 致恒 base）。"""
+    db = _mk_db()
+    try:
+        clk = Clock(t=1000.0)
+        a = FakeSource(provider="A", bar_ts_list=TS1, fail_seq=["429", "429", "429",
+                                                                None, None, None,
+                                                                "429", "429", "429"])
+        b = FakeSource(provider="B", bar_ts_list=TS1)
+        r, _ = _router({"A": a, "B": b}, clock=clk, db=db)
+        for _ in range(3):                       # 第一轮：连续 3 败 → COOLING base=300s
+            r.bars([("sz", "000001")], "s", "e", "1min")
+        first = r._backoff["A"]
+        assert first == r._cool_base_s, (first, r._cool_base_s)
+        clk.t += r._cool_base_s + 1              # 过冷却点
+        for _ in range(3):                       # A 恢复健康（探活回序列）
+            r.bars([("sz", "000001")], "s", "e", "1min")
+        assert "A" not in r._cooling
+        clk.t += 1000
+        for _ in range(2):                       # 第二轮再攒败
+            r.bars([("sz", "000001")], "s", "e", "1min")
+        r.bars([("sz", "000001")], "s", "e", "1min")
+        assert r._backoff["A"] == 2 * first, (r._backoff["A"], first)  # 旧实现=base
+    finally:
+        os.remove(db)
+
+
+def test_P39_P40_credential_gaps_closed():
+    """门禁 P39/P40：凭据键带非空容器值直接拒（不再递归放行）；list 与文档级同扫。"""
+    def nested_map(cfg):
+        cfg["feeds"][0]["sources"][0]["token"] = {"value": "s3cr3t"}
+
+    p = _write_cfg(nested_map)
+    try:
+        load_config(p)
+        assert False, "token:{value:…} 旧路径经递归放行"
+    except EnvError as e:
+        assert "feed_credential_inline" in str(e)
+    finally:
+        os.remove(p)
+
+    def list_hdr(cfg):
+        cfg["feeds"][0]["sources"][0]["headers"] = [{"api_key": "abcd1234"}]
+
+    p = _write_cfg(list_hdr)
+    try:
+        load_config(p)
+        assert False, "list 内凭据键旧版不扫"
+    except EnvError as e:
+        assert "feed_credential_inline" in str(e)
+    finally:
+        os.remove(p)
+
+    def top_level(cfg):
+        cfg["api_key"] = "ghp_" + "x" * 22
+
+    p = _write_cfg(top_level)
+    try:
+        load_config(p)
+        assert False, "文档级凭据键旧版不扫（门禁 P40）"
+    except EnvError as e:
+        assert "feed_credential_inline" in str(e) or "x" * 8 in str(e)
+    finally:
+        os.remove(p)
+
+
 def test_repo_feed_yaml_loads_and_migrations_idempotent():
     """仓库自带 feed.yaml 必须能通过自身 schema 校验；0008 双跑幂等。"""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
