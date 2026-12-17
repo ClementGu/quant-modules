@@ -18,3 +18,42 @@ tables:
       as_of:       {type: TEXT, nullable: true}
       inputs_hash: {type: TEXT, nullable: true}
       trace_json:  {type: TEXT, nullable: true}          # Signal.trace 序列化
+  # —— 第4单 feed 层（migrations/0008_feed.sql，千问分支）——
+  feed_snapshot:
+    pk: [feed, freq, bar_close_ts, scope_hash]   # V28（设计 v2.4）
+
+    fields:
+      feed:          {type: TEXT, nullable: false}
+      freq:          {type: TEXT, nullable: false}
+      bar_close_ts:  {type: TEXT, nullable: false}
+      version:       {type: TEXT, nullable: true}
+      hash:          {type: TEXT, nullable: false}
+      uri:           {type: TEXT, nullable: true}   # no_redistribute 源恒 NULL（不落原始数据）
+      rows:          {type: INTEGER, nullable: false, min: 0}
+      manifest_json: {type: TEXT, nullable: false}
+      unit_price:    {type: REAL, nullable: true}
+      fetched_at:    {type: TEXT, nullable: false}
+      scope_hash:    {type: TEXT, nullable: false}   # sha256(canonical_json(sorted(unique(symbols))))
+  feed_degraded:
+    pk: [feed, as_of, seq]            # V16：同日同级别多次迁移不撞键；BEGIN IMMEDIATE 内 MAX+1
+    fields:
+      feed:         {type: TEXT, nullable: false}
+      as_of:        {type: TEXT, nullable: false}
+      seq:          {type: INTEGER, nullable: false, min: 1}
+      level:        {type: TEXT, nullable: false, enum: [PRIMARY, SECONDARY, DEGRADED, COOLING, RECOVERED]}
+      reason:       {type: TEXT, nullable: false}
+      from_source:  {type: TEXT, nullable: true}
+      to_source:    {type: TEXT, nullable: true}
+      occurred_at:  {type: TEXT, nullable: false}
+      recovered_at: {type: TEXT, nullable: true}
+  feed_conflict:
+    pk: [feed, as_of, symbol, bar_ts]     # V27（设计 v2.4）
+    fields:
+      feed:        {type: TEXT, nullable: false}
+      as_of:       {type: TEXT, nullable: false}
+      symbol:      {type: TEXT, nullable: false}
+      kept_source: {type: TEXT, nullable: false}
+      diff_pct:    {type: REAL, nullable: false, min: 0}   # |a−b|/((a+b)/2)，非负字段域前提（V23）
+      hash_a:      {type: TEXT, nullable: false}
+      hash_b:      {type: TEXT, nullable: false}
+      bar_ts:      {type: TEXT, nullable: false}   # 冲突 bar 原始时间戳（不截断）

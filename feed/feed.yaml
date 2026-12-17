@@ -1,0 +1,36 @@
+feeds:
+  - feed: bar_1m                      # 逻辑 feed 名；表主键之一
+    sources:
+      - provider: minsrc_a            # provider 标识（字符串），凭据不写在此文件（V18）
+        credential_ref: MIN_SRC_A_TOKEN   # 只允许引用名；运行时经环境变量/SecretRef 取值，值不落盘
+        priority: 1
+        freq_support: [1min]
+        rate_limit: {per_minute: 200, burst: 20}
+        timeout_ms: 3000
+        retry: {max: 2, backoff_ms: 500}
+        field_map: {ts: trade_time, open: open, high: high, low: low, close: close, volume: vol, amount: amount}
+        license: {no_redistribute: true, no_raw_display: true}
+        unit_price: null               # 单价 [未知] 先 NULL
+        month_cap: null
+        clock_source: exchange
+        bar_close_policy: on_bar_close
+        stitch_policy: no_stitch       # 禁止跨源拼接（06 §3.3）
+      - provider: minsrc_b
+        credential_ref: MIN_SRC_B_TOKEN
+        priority: 2
+        freq_support: [1min]
+        rate_limit: {per_minute: 100, burst: 10}
+        timeout_ms: 3000
+        retry: {max: 2, backoff_ms: 500}
+        field_map: {ts: ts, open: open, high: high, low: low, close: close, volume: volume, amount: amount}
+        license: {no_redistribute: false, no_raw_display: false}
+        unit_price: null
+        month_cap: null
+        clock_source: exchange
+        bar_close_policy: on_bar_close
+        stitch_policy: no_stitch
+degrade:
+  fail_threshold: 3                    # 连续失败进 COOLING
+  cooling_base_min: 5
+  cooling_max_min: 60
+  conflict_tolerance_pct: 0.001        # 差异容差；超过记 feed_conflict（中点对称，非负域前提 V23）
