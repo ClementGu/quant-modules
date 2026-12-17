@@ -13,7 +13,7 @@ from typing import Protocol
 from combos.dsl import run_combo
 from core.context import Ctx
 from core.errors import DataError
-from core.signal import Signal, canonical_json
+from core.signal import canonical_json
 
 
 @dataclass(frozen=True)

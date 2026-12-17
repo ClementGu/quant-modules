@@ -96,9 +96,10 @@ def gate_one(intent, risk_cfg, positions, last_closes, grant, day_orders,
     # R5 lot（qty 已在 plan 侧整手取整；此处防御性复检）
     lot = intent.lot_size
     checks["R5"] = "pass" if lot and intent.qty >= lot and intent.qty % lot == 0 else "fail"
-    # R6 limit_price 带内（market 单恒 pass）
-    if intent.order_type == "limit" and intent.limit_price is not None:
-        ok = bool(intent.band) and intent.band[0] <= intent.limit_price <= intent.band[1]
+    # R6 limit_price 带内（market 单恒 pass）；门禁 P20：limit 单缺价 = 非法，不得放行
+    if intent.order_type == "limit":
+        ok = (intent.limit_price is not None and bool(intent.band)
+              and intent.band[0] <= intent.limit_price <= intent.band[1])
         checks["R6"] = "pass" if ok else "fail"
     else:
         checks["R6"] = "pass"

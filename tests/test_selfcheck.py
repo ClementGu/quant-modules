@@ -343,6 +343,32 @@ def test_selfcheck_s13_cost_rate_literal_blocked():
         code, out, _ = _run(tmp)
         assert code == 1 and "S13" in out, (code, out)
 
+
+def test_selfcheck_s11_retry_attr_kwarg_blocked():
+    """门禁 P3 扩展验证：self.retry= 赋值形、place(retry=…) 关键字形都必须拦。"""
+    for i, text in enumerate((
+            "class A:\n    def __init__(self):\n        self.retry_count = 0\n",
+            "def send(adapter, o):\n    return adapter.place(o, retry=True)\n",
+            "class B:\n    def place(self, o, retry=0):\n        return o\n")):
+        with tempfile.TemporaryDirectory() as tmp:
+            _copy_repo(tmp)
+            _write_tmp_file(tmp, f"ops/adapters/r{i}.py", text)
+            code, out, _ = _run(tmp)
+            assert code == 1 and "S11" in out, (i, code, out)
+
+
+def test_selfcheck_s15_kwonly_start_blocked():
+    """门禁 P4 扩展验证：`def bars(self, m, c, *, start, end, …)` 改写 start 必须拦。"""
+    wrapped = ("class W:\n    def __init__(self, r, floor):\n        self.r, self.f = r, floor\n"
+               "    def bars(self, m, c, *, start, end, freq='1d', as_of=None):\n"
+               "        start = max(start, self.f)\n        return self.r.bars(m, c, start, end)\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        _write_tmp_file(tmp, "core/backtest/wrapped_kw.py", wrapped)
+        code, out, _ = _run(tmp)
+        assert code == 1 and "S15" in out, (code, out)
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

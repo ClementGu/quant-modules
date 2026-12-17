@@ -368,10 +368,17 @@ class AnalyticsStore:
                 f"({', '.join('?' * (len(tcols) + 1))})",
                 [(bt_id,) + tuple(getattr(t, c) for c in tcols) for t in trades],
             )
-            keys = list(metric)
+            # 门禁 P9：与 bt_run/bt_day/bt_trade 同法固定列元组——列名不再从 dict
+            # 顺序插值（顺序不稳定 + 注入面），缺键直接 KeyError 暴露而非静默少列。
+            mcols = ("n_days", "n_orders", "n_fills", "n_rejected", "n_closed",
+                     "total_return_pct", "annualized_return_pct", "max_drawdown_pct",
+                     "max_dd_peak", "max_dd_end", "sharpe_daily", "win_rate",
+                     "avg_win_pct", "avg_loss_pct", "profit_factor", "avg_hold_days",
+                     "turnover_total", "total_fee_cents", "by_year_json", "relative_rank_only")
             self._conn.execute(
-                f"INSERT INTO bt_metric (bt_id, {', '.join(keys)}) VALUES ({', '.join('?' * (len(keys) + 1))})",
-                (bt_id,) + tuple(metric[k] for k in keys),
+                f"INSERT INTO bt_metric (bt_id, {', '.join(mcols)}) VALUES "
+                f"({', '.join('?' * (len(mcols) + 1))})",
+                (bt_id,) + tuple(metric[k] for k in mcols),
             )
 
     # ---- 调度器辅助（seq 分配 / gate 读 phase / 孤儿清理，详设 v3.2.6 §6.1）----

@@ -313,7 +313,11 @@ def check_field_contract(files, missing, violations):
     conn.executescript(_read(m6_path))
     for table in ("bt_run", "bt_day", "bt_trade", "bt_metric"):
         ddl_cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-        contract_cols = set(contract["tables"][table]["fields"])
+        spec6 = (contract.get("tables") or {}).get(table)
+        if spec6 is None:   # 门禁 P19：契约缺表/改名 → 明确违规，不再 KeyError 崩栈
+            violations.append(f"field_contract 缺表 {table}（bt 迁移列核对无法进行）")
+            continue
+        contract_cols = set(spec6.get("fields") or {})
         if ddl_cols != contract_cols:
             violations.append(f"DDL {table} 列与 field_contract 不一致: {ddl_cols ^ contract_cols}")
     conn.close()
@@ -367,10 +371,15 @@ def check_adapters_no_retry(files, missing, violations):
             if _inside_loop_or_try(tree, call):
                 violations.append(f"{rel}: S11 place( 位于循环或异常处理块内（疑似重试）")
         for node in ast.walk(tree):
-            name = getattr(node, "name", None) or getattr(node, "id", None)
-            if isinstance(name, str) and "retry" in name.lower():
-                violations.append(f"{rel}: S11 适配器出现 retry 命名 {name!r}")
-                break
+            names = [getattr(node, "name", None), getattr(node, "id", None),
+                     getattr(node, "attr", None)]                      # self.retry=0 形态
+            if isinstance(node, ast.keyword):
+                names.append(node.arg)                                 # place(retry=…) 形态
+            if isinstance(node, ast.arg):
+                names.append(node.arg)                                 # def place(…, retry=0) 形参
+            hit = [n for n in names if isinstance(n, str) and "retry" in n.lower()]
+            if hit:
+                violations.append(f"{rel}: S11 适配器出现 retry 命名 {hit[0]!r}")
 
 
 def check_backtest_no_reader_wrap(files, missing, violations):
@@ -387,7 +396,8 @@ def check_backtest_no_reader_wrap(files, missing, violations):
             for fn in cls.body:
                 if not (isinstance(fn, ast.FunctionDef) and fn.name in ("bars", "cross_section", "trading_days")):
                     continue
-                args = {a.arg for a in fn.args.args}
+                args = {a.arg for a in list(fn.args.args) + list(fn.args.posonlyargs)
+                        + list(fn.args.kwonlyargs)}   # 门禁 P4：kw-only/pos-only 形参同扫
                 if "start" not in args:
                     continue
                 for node in ast.walk(fn):

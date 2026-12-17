@@ -62,10 +62,12 @@ class Sizing:
 
 def order_qty(sizing: Sizing, cash_cents, equity_prev_cents, price, bar_amount_cents):
     """M7：买入数量 = 先按仓位比例算，再按单笔上限与参与度上限压低，向下取整到整手。返回 0 表示不足一手。"""
-    unit_cents = price * 100
+    from decimal import Decimal
+    unit_cents = Decimal(str(price)) * 100          # 门禁 P14：金额路径统一 Decimal
     if unit_cents <= 0:
         return 0
-    budget = min(cash_cents, equity_prev_cents * sizing.position_pct)
-    cap = min(sizing.max_order_amount_cents, bar_amount_cents * sizing.participation_max)
+    budget = min(Decimal(cash_cents), Decimal(str(equity_prev_cents)) * Decimal(str(sizing.position_pct)))
+    cap = min(Decimal(sizing.max_order_amount_cents),
+              Decimal(str(bar_amount_cents)) * Decimal(str(sizing.participation_max)))
     qty = int(min(budget, cap) // unit_cents)
     return max(qty, 0) // sizing.lot_size * sizing.lot_size

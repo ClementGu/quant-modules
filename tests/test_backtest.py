@@ -173,12 +173,12 @@ def test_window_cost_hash_zero_trade_uses_selected_versions():
     profiles = [("2008-09-19", "p1", {}, "shaA"), ("2023-08-28", "p2", {}, "shaB"),
                 ("2026-12-17", "p3", {}, "shaC")]
     r23 = SimpleNamespace(cost_profile_hashes=(), rules_hash_by_date={"2023-09-01": "x", "2023-09-05": "x"})
-    assert bt._window_cost_hash(r23, profiles, SimpleNamespace(start="2023-08-29", end="2023-09-05"), "agg") == "shaB"
+    assert bt._window_cost_hash(r23, profiles, SimpleNamespace(start="2023-08-29", end="2023-09-05")) == "shaB"
     r08 = SimpleNamespace(cost_profile_hashes=(), rules_hash_by_date={"2008-09-22": "x"})
-    assert bt._window_cost_hash(r08, profiles, SimpleNamespace(start="2008-09-22", end="2008-10-10"), "agg") == "shaA"
+    assert bt._window_cost_hash(r08, profiles, SimpleNamespace(start="2008-09-22", end="2008-10-10")) == "shaA"
     mix = SimpleNamespace(cost_profile_hashes=(), rules_hash_by_date={"2008-09-22": "x", "2023-09-01": "x"})
     import hashlib
-    assert bt._window_cost_hash(mix, profiles, SimpleNamespace(start="a", end="b"), "agg") == \
+    assert bt._window_cost_hash(mix, profiles, SimpleNamespace(start="a", end="b")) == \
         hashlib.sha256(b"shaA\nshaB").hexdigest()
 
 

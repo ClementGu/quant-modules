@@ -34,6 +34,10 @@ def validate_profile(data, path):
     for k in ("version", "effective_from", "commission", "stamp_tax", "transfer_fee", "slippage"):
         if k not in data:
             bad(f"缺字段 {k}")
+    # 门禁 P1：version 不再只查存在——未知大版本可能带不兼容 schema，
+    # 静默按新字段读会算错费用；本实现只认 version==1。
+    if data["version"] != 1:
+        bad(f"version 不受支持（本实现只认 1）: {data['version']!r}")
     if not _valid_date(data["effective_from"]):
         bad(f"effective_from 非 YYYY-MM-DD: {data['effective_from']!r}")
 
@@ -112,6 +116,8 @@ def load_profiles(cost_dir):
             raw = f.read()
         try:
             data = yaml.safe_load(raw.decode("utf-8"))
+        except UnicodeDecodeError as e:   # 门禁 P2：非 UTF-8 不得逃逸裸异常
+            raise EnvError(f"cost_profile_invalid:{p} 非 UTF-8: {e}") from e
         except yaml.YAMLError as e:
             raise EnvError(f"cost_profile_invalid:{p} 解析失败: {e}") from e
         validate_profile(data, p)

@@ -33,7 +33,7 @@ def _audit(conn, clock, action, target, detail):
         (clock(), "ops", action, target, canonical_json(detail)))
 
 
-def grant_transition(conn, grant_id, frm, to, clock, reason=None):
+def grant_transition(conn, grant_id, frm, to, clock, reason=None, cooldown_min=30):
     if (frm, to) not in GRANT_FLOW:
         raise DataError(f"invalid_state_transition: auth_grant {grant_id} {frm}→{to}")
     now = clock()
@@ -41,8 +41,9 @@ def grant_transition(conn, grant_id, frm, to, clock, reason=None):
     if to == "ACTIVE":
         conn.execute("UPDATE auth_grant SET status='ACTIVE', activated_at=? WHERE grant_id=?", (now, grant_id))
     elif to == "HALTED":
+        # 门禁 P6：冷却时长来自 risk.yaml.cooldown_min（调用方传入），不再写死 30
         conn.execute("UPDATE auth_grant SET status='HALTED', halted_at=?, halt_reason=?, cooldown_until=? "
-                     "WHERE grant_id=?", (now, reason, _plus_min(now, 30), grant_id))
+                     "WHERE grant_id=?", (now, reason, _plus_min(now, cooldown_min), grant_id))
     else:
         conn.execute("UPDATE auth_grant SET status=?, halt_reason=COALESCE(?, halt_reason) WHERE grant_id=?",
                      (to, reason, grant_id))
@@ -105,13 +106,13 @@ def active_grant(conn, grant_date, now):
     return dict(row)
 
 
-def halt(conn, grant_id, clock, reason="manual"):
+def halt(conn, grant_id, clock, reason="manual", cooldown_min=30):
     row = conn.execute("SELECT status FROM auth_grant WHERE grant_id=?", (grant_id,)).fetchone()
     if row is None:
         raise DataError(f"grant_not_found: {grant_id}")
     if row["status"] != "ACTIVE":
         raise DataError(f"invalid_state_transition: auth_grant {grant_id} {row['status']}→HALTED")
-    grant_transition(conn, grant_id, "ACTIVE", "HALTED", clock, reason)
+    grant_transition(conn, grant_id, "ACTIVE", "HALTED", clock, reason, cooldown_min=cooldown_min)
 
 
 def resume(conn, grant_id, clock, yes=False):
@@ -145,13 +146,13 @@ def exec_integrity_violation(conn, day):
     return [r[0] for r in a] + [r[0] for r in b]
 
 
-def apply_integrity_halt(conn, day, clock):
+def apply_integrity_halt(conn, day, clock, cooldown_min=30):
     v = exec_integrity_violation(conn, day)
     if not v:
         return None
     g = active_grant(conn, day, clock())
     if g is not None:
-        halt(conn, g["grant_id"], clock, reason="exec_integrity")
+        halt(conn, g["grant_id"], clock, reason="exec_integrity", cooldown_min=cooldown_min)
     _audit(conn, clock, "circuit_breaker", day,
            {"trigger": "exec_integrity_violation", "signals": v[:10]})
     return v
@@ -172,7 +173,9 @@ def risk2_streak(conn, grant_id, day, risk_cfg):
 
 
 def _risk2_reasons():
-    return ("buy_limit_up_locked", "sell_limit_down_locked", "participation_cap", "price_deviation")
+    # 门禁 P23：计数原因集合与 ops.risk.GATE2_REJECT_REASONS 单一来源，不再两处元组
+    from ops.risk import GATE2_REJECT_REASONS
+    return GATE2_REJECT_REASONS
 
 
 def maybe_break_risk2(conn, grant_id, day, risk_cfg, clock):

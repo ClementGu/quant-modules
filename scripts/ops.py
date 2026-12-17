@@ -17,7 +17,7 @@ from core.context import SqliteMarketReader, system_now  # noqa: E402
 from core.errors import DataError, EnvError, QuantError  # noqa: E402
 from core.signal import canonical_json  # noqa: E402
 from ops import auth as A  # noqa: E402
-from ops.plan import build_plan, manual_sell_intent  # noqa: E402
+from ops.plan import build_plan  # noqa: E402   # 门禁 P8：manual_sell_intent 未接线 CLI，不静默导入
 from ops.positions import load_positions  # noqa: E402
 from ops.risk import compute_equity, gate_two, load_risk  # noqa: E402
 
@@ -95,7 +95,7 @@ def cmd_plan(args, store, clock):
             amounts[key] = int(a) if a is not None else 0
             closes[key] = refs[key]
     intents, rejected = build_plan(store.conn, args.run_id, positions, risk_cfg, sizing,
-                                   cal, None, boards, closes, refs, amounts, clock)
+                                   cal, boards, closes, refs, amounts, clock)
     store.conn.commit()
     return {"run_id": args.run_id, "as_of": clock()[:10], "positions_hash": positions["hash"],
             "intents": [dict(i) for i in intents], "rejected": rejected}
@@ -137,7 +137,9 @@ def cmd_confirm(args, store, clock):
 
 
 def cmd_halt(args, store, clock):
-    A.halt(store.conn, args.grant_id, clock, reason="manual")
+    risk_cfg = load_risk(args.risk)
+    A.halt(store.conn, args.grant_id, clock, reason="manual",
+           cooldown_min=int(risk_cfg["cooldown_min"]))
     store.conn.commit()
     return {"grant_id": args.grant_id, "status": "HALTED", "reason": "manual"}
 
@@ -162,7 +164,8 @@ def cmd_execute(args, store, clock):
     # 人工闸计时基准：显式 --exec-date 时以该业务日终为界（执行日是显式业务日期，
     # 不让墙钟与历史/夹具日期打架）；缺省退回实时钟。
     ref_now = (args.exec_date + "T15:00:00") if args.exec_date else now   # 日内业务基准（非日终，确认窗不跨零点）
-    violation = A.apply_integrity_halt(store.conn, day, lambda: ref_now)
+    violation = A.apply_integrity_halt(store.conn, day, lambda: ref_now,
+                                       cooldown_min=int(risk_cfg["cooldown_min"]))
     grant = A.active_grant(store.conn, day, ref_now)
     halted = bool(violation)
     out_exec, out_rej = [], []
@@ -175,6 +178,17 @@ def cmd_execute(args, store, clock):
         rows = [r for r in rows if r["intent_id"] in want]
     for r in rows:
         st = r["status"]
+        # 门禁 P5：execute 的 positions 不再是死读取——意图 risk1.positions_hash
+        # 与当前快照不一致 = 持仓已变，旧意图作废拒绝（stale_positions），防按过期仓位下单
+        try:
+            r1 = json.loads(r["risk1_json"])
+        except (TypeError, ValueError):
+            r1 = {}
+        if r1.get("positions_hash") and r1["positions_hash"] != positions["hash"]:
+            A.intent_transition(store.conn, r["intent_id"], st, "rejected", lambda: ref_now,
+                                "stale_positions")
+            out_rej.append({"intent_id": r["intent_id"], "reason": "stale_positions"})
+            continue
         if halted:
             A.intent_transition(store.conn, r["intent_id"], st, "rejected", lambda: ref_now,
                                 "exec_integrity_violation")
@@ -239,7 +253,7 @@ def cmd_execute(args, store, clock):
             A.intent_transition(store.conn, r["intent_id"], "confirmed", "rejected", lambda: ref_now, rej)
             if rej != "exec_data_unavailable":
                 A.maybe_break_risk2(store.conn, r["grant_id"] or (grant or {}).get("grant_id"),
-                                    day, risk_cfg, lambda: ref_now)
+                                day, risk_cfg, lambda: ref_now)
             out_rej.append({"intent_id": r["intent_id"], "reason": rej})
             continue
         try:
@@ -331,6 +345,7 @@ def main(argv=None):
     h = sub.add_parser("halt")
     h.add_argument("--grant-id", required=True)
     h.add_argument("--reason", default="manual")
+    h.add_argument("--risk", default=os.path.join(REPO, "ops", "risk.yaml"))
 
     r = sub.add_parser("resume")
     r.add_argument("--grant-id", required=True)

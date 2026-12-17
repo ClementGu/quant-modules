@@ -55,7 +55,7 @@ def _next_trading(calendar, day):
     return None
 
 
-def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar, limit_rules,
+def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
                boards, last_closes, exec_ref_closes, bar_amounts, clock, seq_base=0):
     """从 sig_combo 产买入意图并过闸一（§4.1 顺序）。
 
@@ -87,9 +87,10 @@ def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar, limit_rules,
             continue
         seq = seq_base + i
         sig_id = f"combo:{r['combo_id']}"
-        iid = make_intent_id(run_id, sig_id, r["date"], seq, qty)
         ttl = int(risk_cfg["intent_ttl_days"])
         exec_day = _next_trading(calendar, r["date"]) or r["date"]
+        # 门禁 P24：§4.2 公式第三元素是 exec_date——原实现传了 signal_date，改齐
+        iid = make_intent_id(run_id, sig_id, exec_day, seq, qty)
         expire_day = (calendar[min(_idx(calendar, exec_day) + ttl, len(calendar) - 1)]
                       if exec_day in calendar else exec_day)
         it = OrderIntent(

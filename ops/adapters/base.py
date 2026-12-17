@@ -9,7 +9,7 @@ class Ack:
     ok: bool
     broker_order_id: str
     filled_qty: int
-    avg_price: float
+    avg_price: "float | None"          # 门禁 P7：未成交/试运行合法为 None
     raw: dict = field(default_factory=dict)
     ts: str = ""
 

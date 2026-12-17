@@ -53,7 +53,7 @@ class Position:
     buy_date: str
     buy_price: float
     state: str = "held"              # held | pending_sell
-    exit_reason: str | None = None
+    # 门禁 P18：原 exit_reason 为只写死字段（成交行取 Intent.exit_reason），已删
     last_close: float | None = None  # 最近一根有 bar 的收盘，用于停牌冻结估值
 
 
@@ -253,7 +253,7 @@ def run_backtest(market, bt_id, cfg, pipe_cfg, selector_cfg, start, end, fee_mod
             bar_e, bar_p = _bar_on(bars, d), _prev_bar(bars, d)
             if reason is None and bar_p is None:
                 raise DataError(f"bt_no_prev_close: {it.market}{it.code} 执行日 {d} 之前没有 bar")
-            if bar_p is not None and bar_p.date != days[i - 1]:
+            if i > 0 and bar_p is not None and bar_p.date != days[i - 1]:   # 门禁 P12：首日无前邻日
                 day_deg.add(DEG_PREV_CLOSE_GAPPED)        # M2：前收盘有日期缺口
             qty = price = amount = fee = None
             if reason is None:
@@ -304,7 +304,7 @@ def run_backtest(market, bt_id, cfg, pipe_cfg, selector_cfg, start, end, fee_mod
             if pos.state == "held" and bar_d is not None:
                 why = _exit_reason(pos, bar_d.close, i - idx[pos.buy_date], cfg.exit)
                 if why:
-                    pos.state, pos.exit_reason = "pending_sell", why
+                    pos.state = "pending_sell"
                     if snap_hash is None:
                         snap_hash = positions_hash(
                             [{"market": q.market, "code": q.code, "qty": q.qty,
@@ -330,7 +330,7 @@ def run_backtest(market, bt_id, cfg, pipe_cfg, selector_cfg, start, end, fee_mod
             pending.append(Intent("buy", r[1], r[2], d, r[5], r[8]))
         all_degraded.update(day_deg)
         all_degraded.update(day.degraded_reasons)
-        mv = sum(int(p.qty * p.last_close * 100) for p in positions.values() if p.last_close is not None)
+        mv = sum(amount_cents(p.qty, p.last_close) for p in positions.values() if p.last_close is not None)  # 门禁 P13：分币走 Decimal
         deg = sorted(set(day.degraded_reasons) | day_deg)
         day_rows.append(DayRow(
             d, cash, mv, cash + mv, len(positions), len(rows), n_orders, n_fills, n_rejected, n_dup,

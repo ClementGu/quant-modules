@@ -40,12 +40,18 @@ def normalize_positions(data, where=""):
         if k not in data:
             bad(f"缺字段 {k}")
     import datetime as _dt
-    as_of = data["as_of"]
-    if isinstance(as_of, (_dt.date, _dt.datetime)):
-        as_of = as_of.isoformat()          # YAML 裸日期解析为 date 对象，归一为串
-    if not isinstance(as_of, str) or not as_of:
-        bad(f"as_of 必须为日期串，got {as_of!r}")
-    as_of = str(as_of)[:10]
+    def _iso_day(v, what):
+        if isinstance(v, (_dt.date, _dt.datetime)):
+            v = v.isoformat()          # YAML 裸日期解析为 date 对象，归一为串
+        if not isinstance(v, str) or not v:
+            bad(f"{what} 必须为日期串，got {v!r}")
+        v = str(v)[:10]
+        try:
+            _dt.date.fromisoformat(v)   # 门禁 P21：真日期校验，杜绝 "2026-13-40"/"abc" 过字典序
+        except ValueError:
+            bad(f"{what} 非合法 ISO 日期: {v!r}")
+        return v
+    as_of = _iso_day(data["as_of"], "as_of")
     cap = data["capital_cents"]
     if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
         bad(f"capital_cents 必须为非负整数（分），got {cap!r}")
@@ -63,11 +69,7 @@ def normalize_positions(data, where=""):
         qty = r["qty"]
         if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
             bad(f"positions[{i}].qty 必须为正整数，got {qty!r}")
-        import datetime as _dt2
-        bd = r["buy_date"]
-        if isinstance(bd, (_dt2.date, _dt2.datetime)):
-            bd = bd.isoformat()
-        buy_date = str(bd)[:10]
+        buy_date = _iso_day(r["buy_date"], f"positions[{i}].buy_date")
         if buy_date > as_of:
             bad(f"positions[{i}].buy_date {buy_date} 晚于 as_of {as_of}")
         price = r["buy_price"]

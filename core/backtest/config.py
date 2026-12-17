@@ -96,6 +96,10 @@ def load_backtest_config(path, repo_root) -> BacktestConfig:
         raise EnvError(f"bt_config_invalid:{path} 解析失败: {e}") from e
     if not isinstance(data, Mapping):
         raise EnvError(f"bt_config_invalid:{path} 顶层须为 mapping")
+    # 门禁 P15：_TOP_REQUIRED 从死常量接线为权威缺字段清单（逐项类型校验仍在其后）
+    for k in _TOP_REQUIRED:
+        if k not in data:
+            raise _missing("", k)
 
     name = _require(data, "name", str)
     _require(data, "version", int)
@@ -125,7 +129,7 @@ def load_backtest_config(path, repo_root) -> BacktestConfig:
             _invalid("execution", "one_price_bar_unfillable", one_price)
     if one_price is not True:
         # Q2 定稿：可成交性只看开盘价（开盘即涨停买不到）。首版不支持关闭这条悲观规则。
-        raise DataError(f"invalid_param: execution.one_price_bar_unfilled 只支持 true，got {one_price!r}")
+        raise DataError(f"invalid_param: execution.one_price_bar_unfillable 只支持 true，got {one_price!r}")
     e_cfg = ExecutionConfig("next_open", _positive_int(execution, "max_order_amount_cents", "execution"),
                             float(participation), True)
 
