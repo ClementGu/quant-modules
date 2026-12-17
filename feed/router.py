@@ -314,12 +314,15 @@ class FeedRouter:
             for b in bars:
                 if (b.market, b.code) not in allowed:
                     raise FeedError(f"{provider}: 标的未覆盖 {b.market}.{b.code}")
-        # F8（§6.4 失败判定「标的未覆盖」，设计 §751）：返回行必须覆盖全部请求
-        # symbols；缺任一 → FeedError → 该源按失败降级，禁止静默少票。
-        covered = {(b.market, b.code) for b in bars}
-        missing = [f"{m}.{c}" for (m, c) in symbols if (m, c) not in covered]
-        if missing:
-            raise FeedError(f"{provider}: 标的未覆盖 {','.join(missing)}（返回行未含请求标的）")
+        # F8（§6.4 失败判定「标的未覆盖」，设计 §751）+ 门禁#4（high）语义分层：
+        # - 全空结果 = 合法空窗口（停牌/非交易日/上市前），与日线 reader 对停牌票
+        #   返回 [] 一致：接受空、不记源失败、不推 COOLING。
+        # - 非空但缺票 = 源漏票 → FeedError → 该源按失败降级，禁止静默少票。
+        if bars:
+            covered = {(b.market, b.code) for b in bars}
+            missing = [f"{m}.{c}" for (m, c) in symbols if (m, c) not in covered]
+            if missing:
+                raise FeedError(f"{provider}: 标的未覆盖 {','.join(missing)}（返回行未含请求标的）")
         required = set(meta["field_map"].keys())
         for b in bars:
             for f in required:

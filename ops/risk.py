@@ -69,17 +69,25 @@ def gate_one(intent, risk_cfg, positions, last_closes, grant, day_orders,
     equity = compute_equity(positions, last_closes)
     amount = int(round(intent.qty * intent.ref_close * 100))
 
-    # R1 单票持仓市值（现有持仓 + 本笔买入；卖出为减，恒过）
-    held = sum(p["qty"] * float(last_closes.get((p["market"], p["code"]), p["buy_price"])) * 100
-               for p in positions["positions"] if (p["market"], p["code"]) == (intent.market, intent.code))
+    _last = lambda p: float(last_closes.get((p["market"], p["code"]), p["buy_price"]))
+    held_qty = sum(p["qty"] for p in positions["positions"]
+                   if (p["market"], p["code"]) == (intent.market, intent.code))
+    # 门禁#2（high）：卖出必须先约束 ≤ 持仓、再按「减仓后」口径过 R1/R2——
+    # 原实现卖出仍按当前快照加计，超限存量票的止损/减被 single/gross_position_cap 误拒，
+    # 与「风险递减操作应放行」的契约直接矛盾。
+    if intent.side == "sell" and intent.qty > held_qty:
+        return {"R0": "fail"}, "sell_exceeds_position"
+    held = sum(p["qty"] * _last(p) * 100 for p in positions["positions"]
+               if (p["market"], p["code"]) == (intent.market, intent.code))
+    gross = sum(p["qty"] * _last(p) * 100 for p in positions["positions"])
     if intent.side == "buy":
         held += amount
-    checks["R1"] = "pass" if held <= equity * risk_cfg["single_max_pct"] else "fail"
-    # R2 总持仓市值
-    gross = sum(p["qty"] * float(last_closes.get((p["market"], p["code"]), p["buy_price"])) * 100
-                for p in positions["positions"])
-    if intent.side == "buy":
         gross += amount
+    else:
+        held -= min(amount, held)
+        gross -= min(amount, gross)
+    checks["R1"] = "pass" if held <= equity * risk_cfg["single_max_pct"] else "fail"
+    # R2 总持仓市值（卖出为减）
     checks["R2"] = "pass" if gross <= equity * risk_cfg["gross_max_pct"] else "fail"
     # R3 当日委托笔数
     checks["R3"] = "pass" if day_orders < risk_cfg["max_orders_per_day"] else "fail"

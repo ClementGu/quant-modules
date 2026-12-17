@@ -20,6 +20,9 @@ INTENT_FLOW = {
     ("intent", "risk_passed"), ("intent", "rejected"),
     ("risk_passed", "waiting_confirm"), ("risk_passed", "rejected"),
     ("waiting_confirm", "confirmed"), ("waiting_confirm", "expired"),
+    # 熔断/完整性异常落在 waiting_confirm 窗口内时必须能拒绝（05 门禁 #1 实测崩溃）；
+    # 设计 §5.1 迁移清单缺此边，已登记为 v2.5 勘误候选（不是发明：halted 分支只有此边可走）。
+    ("waiting_confirm", "rejected"),
     ("confirmed", "executed"), ("confirmed", "rejected"),
 }
 

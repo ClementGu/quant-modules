@@ -32,11 +32,20 @@ def _sizing(path):
     sz = cfg.get("sizing") or {}
     if not isinstance(sz, dict):
         raise EnvError("ops_sizing_invalid: backtest.yaml.sizing 必须为 mapping")
+    # 门禁#5（high）：max_order_amount_cents / participation_max 定义在 execution 段
+    # （core/backtest/config.py 同源），原实现从 sizing 段取不到 → 静默吃默认，单笔上限
+    # 失效（单子约放大 20 倍）。改从 execution 读；缺失显式 EnvError，不静默兜底。
+    ex = cfg.get("execution")
+    if not isinstance(ex, dict):
+        raise EnvError("ops_sizing_invalid: backtest.yaml.execution 必须为 mapping")
+    for k in ("max_order_amount_cents", "participation_max"):
+        if ex.get(k) is None:
+            raise EnvError(f"ops_sizing_invalid: execution.{k} 必填（不静默猜测）")
     return Sizing(position_pct=float(sz.get("position_pct", 0.2)),
                   max_positions=int(sz.get("max_positions", 5)),
                   lot_size=int(sz.get("lot_size", 100)),
-                  max_order_amount_cents=int(sz.get("max_order_amount_cents", 10 ** 15)),
-                  participation_max=float(sz.get("participation_max", 0.05)))
+                  max_order_amount_cents=int(ex["max_order_amount_cents"]),
+                  participation_max=float(ex["participation_max"]))
 
 
 def _day_bar(reader, market, code, day):
@@ -62,7 +71,10 @@ def cmd_plan(args, store, clock):
     cal = [str(c)[:10] for c in cal]
     if not cal or max(sig_dates) not in cal:
         cal = sorted(set(cal + [max(sig_dates)]))
-    ext = reader.trading_days(max(sig_dates), max(sig_dates)[:4] + "-12-31")
+    # 门禁#7（high）：live 常态 data_as_of==信号日，as_of=None 被 reader 封顶取不到次日；
+    # 次日规划是向日历问未来（非行情读数），显式传窗口终点 as_of 旁路 data_as_of 封顶。
+    ext = reader.trading_days(max(sig_dates), max(sig_dates)[:4] + "-12-31",
+                              as_of=max(sig_dates)[:4] + "-12-31")
     for d in ext:
         d = str(d)[:10]
         if d not in cal:
@@ -149,7 +161,7 @@ def cmd_execute(args, store, clock):
     day = args.exec_date or now[:10]
     # 人工闸计时基准：显式 --exec-date 时以该业务日终为界（执行日是显式业务日期，
     # 不让墙钟与历史/夹具日期打架）；缺省退回实时钟。
-    ref_now = (args.exec_date + "T23:59:59") if args.exec_date else now
+    ref_now = (args.exec_date + "T15:00:00") if args.exec_date else now   # 日内业务基准（非日终，确认窗不跨零点）
     violation = A.apply_integrity_halt(store.conn, day, lambda: ref_now)
     grant = A.active_grant(store.conn, day, ref_now)
     halted = bool(violation)
@@ -174,8 +186,10 @@ def cmd_execute(args, store, clock):
             # per_order 默认档：risk_passed → waiting_confirm（expires=created+window）
             if st == "risk_passed":
                 A.intent_transition(store.conn, r["intent_id"], "risk_passed", "waiting_confirm", lambda: ref_now)
+                # 门禁#8（high）：窗口锚在「进入 waiting_confirm 的时刻」(ref_now)——
+                # created_at 是 plan 时刻，执行日首跑即已过期，per_order 永远被 sweep 判死。
                 store.conn.execute("UPDATE auth_intent SET expires_at=? WHERE intent_id=?",
-                                   (_plus(r["created_at"], risk_cfg["confirm_window_s"]), r["intent_id"]))
+                                   (_plus(ref_now, risk_cfg["confirm_window_s"]), r["intent_id"]))
                 st = "waiting_confirm"
             if st == "waiting_confirm":
                 if _expired(store.conn, r["intent_id"], ref_now, risk_cfg["confirm_window_s"]):
@@ -234,7 +248,7 @@ def cmd_execute(args, store, clock):
             store.conn.execute(
                 "INSERT INTO exec_audit (intent_id, adapter, action, detail_json, ts) VALUES (?,?,?,?,?)",
                 (r["intent_id"], adapter.name, "abort_mismatch",
-                 canonical_json({"error": str(e)}), now))
+                 canonical_json({"error": str(e)}), ref_now))  # 门禁#6：回放日归属用业务基准
             A.intent_transition(store.conn, r["intent_id"], "confirmed", "rejected", lambda: ref_now,
                                 "adapter_error")
             out_rej.append({"intent_id": r["intent_id"], "reason": "adapter_error"})
@@ -283,8 +297,9 @@ def _plus(iso, seconds):
 
 
 def _expired(conn, intent_id, now, window_s):
-    row = conn.execute("SELECT created_at FROM auth_intent WHERE intent_id=?", (intent_id,)).fetchone()
-    return _plus(row["created_at"], window_s) < now
+    # 门禁#8：判据改为进入 waiting_confirm 时写入的 expires_at（锚点见 cmd_execute）
+    row = conn.execute("SELECT expires_at FROM auth_intent WHERE intent_id=?", (intent_id,)).fetchone()
+    return str(row["expires_at"])[:19] < str(now)[:19]
 
 
 def main(argv=None):

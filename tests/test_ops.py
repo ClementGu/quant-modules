@@ -18,6 +18,9 @@ sys.path.insert(0, ROOT)
 from core.analytics import AnalyticsStore  # noqa: E402
 from core.errors import DataError  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_feed import FakeSource, TS1, _mk_db, _router  # noqa: E402
+
 spec = importlib.util.spec_from_file_location("ops_cli", os.path.join(ROOT, "scripts", "ops.py"))
 ops_cli = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ops_cli)
@@ -316,7 +319,9 @@ def test_state_machine_illegal_and_manual_sell():
             assert False
         except DataError:
             pass
-        posd = {"as_of": SIG_D, "capital_cents": 10 ** 12, "positions": [], "hash": "ph1"}
+        posd = {"as_of": SIG_D, "capital_cents": 10 ** 12,
+                "positions": [{"market": "sh", "code": "600001", "qty": 500,
+                               "buy_date": "2024-01-10", "buy_price": 10.0}], "hash": "ph1"}
         from core.backtest.matching import Sizing
         sz = Sizing(0.2, 5, 100, 10 ** 15, 0.05)
         from ops.risk import load_risk
@@ -326,6 +331,92 @@ def test_state_machine_illegal_and_manual_sell():
                                      {("sh", "600001"): 10.0}, lambda: "2024-01-15T09:00:00")
         assert rej is None, rej
         assert it.risk1["positions_hash"] == "ph1"
+        st.close()
+
+
+def test_gate_H1_halted_rejects_waiting_confirm():
+    """门禁#1：halted 分支必须能拒绝 waiting_confirm 意图（旧缺边 → DataError 崩）。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp)
+        mkt = _market(tmp)
+        _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos, "--market-db", mkt])
+        st.conn.execute("UPDATE auth_intent SET status='waiting_confirm', "
+                        "expires_at='2999-01-01T00:00:00'")   # 窗内 waiting
+        st.conn.execute("UPDATE auth_intent SET status='executed', executed_at=? WHERE rowid=(SELECT MIN(rowid) FROM auth_intent)",
+                        (f"{EXEC_D}T10:00:00",))              # 伪造 V8 违规触发 halted
+        st.conn.commit()
+        rc, out = _run_cli(_base(adb) + ["execute", "--exec-date", EXEC_D,
+                                         "--positions", pos, "--market-db", mkt,
+                                         "--limit-rules", _rules_file(tmp)])
+        assert rc == 0, out
+        row = st.conn.execute("SELECT status, reject_reason FROM auth_intent WHERE status IN ('waiting_confirm','rejected') "
+                              "ORDER BY rowid DESC LIMIT 1").fetchone()
+        assert row["status"] == "rejected" and row["reject_reason"] == "exec_integrity_violation", dict(row)
+        st.close()
+
+
+def test_gate_H2_sell_reduces_exposure_and_caps_at_position():
+    """门禁#2：超限存量票的减仓卖必须放行；qty>持仓 → sell_exceeds_position。"""
+    import json as _json
+    from ops.risk import gate_one
+    from ops.plan import OrderIntent
+    risk_cfg = {"single_max_pct": 0.05, "gross_max_pct": 0.1, "max_orders_per_day": 8,
+                "intent_ttl_days": 1}
+    lc = {("sh", "600001"): 12.0}
+    posd = {"as_of": SIG_D, "capital_cents": 10 ** 8,
+            "positions": [{"market": "sh", "code": "600001", "qty": 100000,
+                           "buy_date": "2024-01-10", "buy_price": 10.0}], "hash": "ph"}
+
+    def mk(side, qty):
+        return OrderIntent(intent_id="i", run_id="r", signal_id="s", combo_id=None,
+                           market="sh", code="600001", side=side, qty=qty, order_type="market",
+                           limit_price=None, band=(), signal_date=SIG_D, exec_date=EXEC_D,
+                           expire_date="2024-01-16", reason="manual", score=1.0, confidence=1.0,
+                           ref_close=12.0, lot_size=100)
+    checks, rej = gate_one(mk("buy", 50000), risk_cfg, posd, lc, None, 0, "main")
+    assert rej in ("single_position_cap", "gross_position_cap"), (checks, rej)   # 存量已超限，加仓拒
+    checks, rej = gate_one(mk("sell", 99000), risk_cfg, posd, lc, None, 0, "main")
+    assert rej is None, (checks, rej)                                           # 减仓卖放行
+    checks, rej = gate_one(mk("sell", 200000), risk_cfg, posd, lc, None, 0, "main")
+    assert rej == "sell_exceeds_position", (checks, rej)                        # 超持仓拒
+
+
+def test_gate_H4_empty_window_not_source_failure():
+    """门禁#4：区间全空（停牌/上市前）→ 合法空结果，不记失败连败；部分缺票仍算源缺陷。"""
+    class EmptySrc(FakeSource):
+        def fetch(self, symbols, start, end, freq):
+            return []
+    db = _mk_db()
+    try:
+        a, b = EmptySrc(provider="A"), EmptySrc(provider="B")
+        r, _ = _router({"A": a, "B": b}, db=db)
+        res = r.bars([("sz", "000001")], "s", "e", "1min")
+        assert res.bars == [] and res.state == "PRIMARY", res
+        assert r._fails["A"] == 0 and "A" not in r._cooling, r._fails
+        # 非空但缺票 → 仍失败
+        c = FakeSource(provider="A", bar_ts_list=TS1, fail_seq=["rowcount"])
+        d = FakeSource(provider="B", bar_ts_list=TS1)
+        r2, _ = _router({"A": c, "B": d}, db=_mk_db())
+        out = r2.bars([("sz", "000001"), ("sz", "000002")], "s", "e", "1min")
+        assert "A_failed" in out.degraded_reasons, out.degraded_reasons
+    finally:
+        os.remove(db)
+
+
+def test_gate_H8_confirm_window_anchored_at_waiting_entry():
+    """门禁#8：确认窗锚在 waiting_confirm 进入时刻——plan 当天晚些执行不得已过期。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp, combos=[("c", "sh", "600001")])
+        mkt = _market(tmp)
+        _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos, "--market-db", mkt])
+        st.conn.execute("UPDATE auth_intent SET created_at='2020-01-01T00:00:00'")  # plan 很久以前
+        st.conn.commit()
+        rc, out = _run_cli(_base(adb) + ["execute", "--exec-date", EXEC_D,
+                                         "--positions", pos, "--market-db", mkt,
+                                         "--limit-rules", _rules_file(tmp)])
+        row = st.conn.execute("SELECT status, expires_at FROM auth_intent").fetchone()
+        assert row["status"] == "waiting_confirm", dict(row)     # 未被立即判死
+        assert str(row["expires_at"]).startswith("2024-01-15"), row  # 锚=ref_now+180s 而非 created_at
         st.close()
 
 

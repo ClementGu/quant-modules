@@ -82,6 +82,10 @@ def apply_selector(ctx, cfg: SelectorConfig) -> UniverseResult:
         min_ld = min(non_null_lds) if non_null_lds else None
         if min_ld is not None:
             all_days = market.trading_days(min_ld, run_day, as_of=as_of)
+            if not all_days:
+                # 门禁#3/#9（high）：日历不覆盖历史段时，listed_days 计数与守卫必须
+                # 同源回落 daily_dates——只放宽守卫不改计数，历史日 pool 会全空。
+                all_days = market.daily_dates(min_ld, run_day, as_of=as_of)
     bar_map = None
     if cfg.exclude_suspended:
         rows = market.cross_section(run_day, ["market", "code", "volume"], as_of=as_of)
