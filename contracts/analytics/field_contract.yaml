@@ -18,3 +18,89 @@ tables:
       as_of:       {type: TEXT, nullable: true}
       inputs_hash: {type: TEXT, nullable: true}
       trace_json:  {type: TEXT, nullable: true}          # Signal.trace 序列化
+  # ---- 第4单（设计 v2.3）回测四表；建表语句在 migrations/0006_backtest.sql ----
+  bt_run:
+    pk: [bt_id]
+    fields:
+      bt_id:                 {type: TEXT, nullable: false}
+      code_version:          {type: TEXT, nullable: false}
+      bt_params_hash:        {type: TEXT, nullable: false}
+      combo_id:              {type: TEXT, nullable: false}
+      combo_hash:            {type: TEXT, nullable: false}
+      bt_universe_agg_hash:  {type: TEXT, nullable: false}   # 逐日 rules_hash 的汇总，不是 sig_run.universe_hash
+      limit_rules_hash:      {type: TEXT, nullable: false}
+      cost_profile_hash:     {type: TEXT, nullable: false}
+      data_as_of:            {type: TEXT, nullable: false}
+      start_date:            {type: TEXT, nullable: false}
+      end_date:              {type: TEXT, nullable: false}
+      status:                {type: TEXT, nullable: false, enum: [ok, degraded]}
+      degraded_reasons_json: {type: TEXT, nullable: false}
+      cost_complete:         {type: INTEGER, nullable: false, enum: [0, 1]}
+      capital_initial_cents: {type: INTEGER, nullable: false}
+      capital_final_cents:   {type: INTEGER, nullable: false}
+      started_at:            {type: TEXT, nullable: false}
+      finished_at:           {type: TEXT, nullable: false}
+  bt_day:
+    pk: [bt_id, date]
+    fields:
+      bt_id:                {type: TEXT, nullable: false}
+      date:                 {type: TEXT, nullable: false}     # 估值日；日期集合 = 回测交易日序列
+      cash_cents:           {type: INTEGER, nullable: false}
+      market_value_cents:   {type: INTEGER, nullable: false}
+      equity_cents:         {type: INTEGER, nullable: false}
+      n_positions:          {type: INTEGER, nullable: false}
+      n_signals:            {type: INTEGER, nullable: false} # 目标 combo 当日输出条数
+      n_orders:             {type: INTEGER, nullable: false} # 当日撮合的意图数
+      n_fills:              {type: INTEGER, nullable: false}
+      n_rejected:           {type: INTEGER, nullable: false}
+      n_signals_dup:        {type: INTEGER, nullable: false, default: 0}  # 已持仓同票的新信号条数
+      phase:                {type: TEXT, nullable: false}
+      gate_blocked:         {type: INTEGER, nullable: false, enum: [0, 1]}
+      inputs_hash:          {type: TEXT, nullable: false}
+      degraded_reasons_json: {type: TEXT, nullable: false}
+  bt_trade:
+    pk: [bt_id, trade_id]
+    fields:
+      bt_id:               {type: TEXT, nullable: false}
+      trade_id:            {type: TEXT, nullable: false}    # {exec_date}-{seq:03d}
+      market:              {type: TEXT, nullable: false}
+      code:                {type: TEXT, nullable: false}
+      side:                {type: TEXT, nullable: false, enum: [buy, sell]}
+      signal_date:         {type: TEXT, nullable: false}    # 意图产生日
+      exec_date:           {type: TEXT, nullable: false}    # 撮合日；expired 行记意图产生日
+      qty:                 {type: INTEGER, nullable: true}  # 拒绝/过期时为空
+      price:               {type: REAL, nullable: true}
+      amount_cents:        {type: INTEGER, nullable: true}
+      commission_cents:    {type: INTEGER, nullable: true}  # 费用缺失项为空
+      stamp_tax_cents:     {type: INTEGER, nullable: true}
+      transfer_fee_cents:  {type: INTEGER, nullable: true}
+      slippage_cents:      {type: INTEGER, nullable: true}
+      exit_reason:         {type: TEXT, nullable: true, enum: [hold_expired, stop_loss, take_profit]}
+      status:              {type: TEXT, nullable: false, enum: [filled, rejected, expired]}
+      reject_reason:       {type: TEXT, nullable: true}
+      score:               {type: REAL, nullable: false}
+      signal_inputs_hash: {type: TEXT, nullable: false}    # 买入行取当日组合输出的行级哈希；卖出行取持仓快照哈希
+  bt_metric:
+    pk: [bt_id]
+    fields:
+      bt_id:                 {type: TEXT, nullable: false}
+      n_days:                {type: INTEGER, nullable: false}
+      n_orders:              {type: INTEGER, nullable: false}
+      n_fills:               {type: INTEGER, nullable: false}
+      n_rejected:            {type: INTEGER, nullable: false}
+      n_closed:              {type: INTEGER, nullable: false}
+      total_return_pct:      {type: REAL, nullable: true}
+      annualized_return_pct: {type: REAL, nullable: true}
+      max_drawdown_pct:      {type: REAL, nullable: true}
+      max_dd_peak:           {type: TEXT, nullable: true}   # 最大回撤区间的峰日
+      max_dd_end:            {type: TEXT, nullable: true}   # 最大回撤区间的谷日
+      sharpe_daily:          {type: REAL, nullable: true}
+      win_rate:              {type: REAL, nullable: true}
+      avg_win_pct:           {type: REAL, nullable: true}
+      avg_loss_pct:          {type: REAL, nullable: true}
+      profit_factor:         {type: REAL, nullable: true}
+      avg_hold_days:         {type: REAL, nullable: true}
+      turnover_total:        {type: REAL, nullable: true}
+      total_fee_cents:       {type: INTEGER, nullable: false}
+      by_year_json:          {type: TEXT, nullable: false}
+      relative_rank_only:    {type: INTEGER, nullable: false, enum: [0, 1]}

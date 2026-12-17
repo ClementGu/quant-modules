@@ -598,7 +598,9 @@ def test_migration_0002_rebuild_audit_log():
             idx = {r["name"] for r in st.conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
             assert "idx_audit_log_ts_actor_action" in idx
             seqs = [r["seq"] for r in st.conn.execute("SELECT seq FROM schema_history ORDER BY seq")]
-            assert seqs == [1, 2, 3, 4, 5]   # 0001 预置 + 0002 + 0003 + 0004（run_seq）+ 0005（run_seq 租约列）
+            # 迁移逐个按序套用：序号必须是 1..迁移目录下的迁移文件数，无跳号、无重复
+            n_mig = len([f for f in os.listdir(analytics._MIGRATIONS_DIR) if f.endswith(".sql")])
+            assert seqs == list(range(1, n_mig + 1)), (seqs, n_mig)
             assert seqs.count(2) == 1
             assert seqs.count(3) == 1
             assert seqs.count(4) == 1
@@ -726,7 +728,9 @@ def test_migration_0003_upgrade():
             idx = {r["name"] for r in st.conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
             assert "idx_sig_run_as_of" in idx
             seqs = [r["seq"] for r in st.conn.execute("SELECT seq FROM schema_history ORDER BY seq")]
-            assert seqs == [1, 2, 3, 4, 5]
+            # 迁移逐个按序套用：序号必须是 1..迁移目录下的迁移文件数，无跳号、无重复
+            n_mig = len([f for f in os.listdir(analytics._MIGRATIONS_DIR) if f.endswith(".sql")])
+            assert seqs == list(range(1, n_mig + 1)), (seqs, n_mig)
             assert seqs.count(3) == 1 and seqs.count(4) == 1 and seqs.count(5) == 1
         finally:
             st.close()

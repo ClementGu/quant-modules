@@ -20,6 +20,12 @@ SCAN_PY_GLOBS = [
     "modules/*/*.py",
     "scripts/run.py",
     "scripts/selector.py",
+    # 第4单（设计 v2.3 §9）：回测与操作层纳入同一套扫描；目录不存在时 glob 为空，规则不生效
+    "core/backtest/*.py",
+    "scripts/backtest.py",
+    "ops/*.py",
+    "ops/adapters/*.py",
+    "scripts/ops.py",
 ]
 
 # §7-1：设计原文正则的尾部 \b 在 * 后要求右侧为单词字符，而真实 SQL 的 SELECT * FROM 在 * 后是空格，
@@ -291,6 +297,102 @@ def check_field_contract(files, missing, violations):
     if ddl_cols != fields:
         violations.append(f"DDL sig 列与 field_contract 不一致: {ddl_cols ^ fields}")
 
+    # 第4单（设计 v2.3 §3.9）：每张表主键须在字段表内；回测四表的建表语句须与契约逐列一致
+    for table, spec in contract["tables"].items():
+        table_fields = set(spec.get("fields") or {})
+        if not set(spec.get("pk") or []) <= table_fields:
+            violations.append(f"field_contract {table} 主键不在字段表内: {set(spec['pk']) - table_fields}")
+    m6_path = os.path.join(analytics._MIGRATIONS_DIR, "0006_backtest.sql")
+    if not os.path.isfile(m6_path):
+        missing.append("migrations/0006_backtest.sql")
+        return
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(_read(m6_path))
+    for table in ("bt_run", "bt_day", "bt_trade", "bt_metric"):
+        ddl_cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        contract_cols = set(contract["tables"][table]["fields"])
+        if ddl_cols != contract_cols:
+            violations.append(f"DDL {table} 列与 field_contract 不一致: {ddl_cols ^ contract_cols}")
+    conn.close()
+
+
+def _calls_named(tree, name):
+    """遍历 tree，产出 (调用节点, 它所在的各层循环/异常处理节点)。"""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            called = func.attr if isinstance(func, ast.Attribute) else (func.id if isinstance(func, ast.Name) else "")
+            if called == name:
+                yield node
+
+
+def _inside_loop_or_try(tree, target):
+    """target 是否处在 For / While / Try 节点内部。"""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.For, ast.While, ast.Try)):
+            for sub in ast.walk(node):
+                if sub is target and sub is not node:
+                    return True
+    return False
+
+
+def check_ops_place_scope(files, missing, violations):
+    """S10：ops/ 内除 adapters/ 外不得出现 place( 调用（下单只能经适配器）。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("ops/") or rel.startswith("ops/adapters/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue  # 语法错误已由 check_clocks 上报
+        if any(True for _ in _calls_named(tree, "place")):
+            violations.append(f"{rel}: S10 操作层直接调用 place(")
+
+
+def check_adapters_no_retry(files, missing, violations):
+    """S11：ops/adapters/ 内不得重试下单：place( 不得在循环或异常处理块内，不得出现 retry 命名。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("ops/adapters/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue
+        for call in _calls_named(tree, "place"):
+            if _inside_loop_or_try(tree, call):
+                violations.append(f"{rel}: S11 place( 位于循环或异常处理块内（疑似重试）")
+        for node in ast.walk(tree):
+            name = getattr(node, "name", None) or getattr(node, "id", None)
+            if isinstance(name, str) and "retry" in name.lower():
+                violations.append(f"{rel}: S11 适配器出现 retry 命名 {name!r}")
+                break
+
+
+def check_backtest_no_reader_wrap(files, missing, violations):
+    """S15：core/backtest/ 内不得包装行情读取器并改写读取起始日期（回测必须读到起点之前的历史）。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("core/backtest/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue
+        for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
+            for fn in cls.body:
+                if not (isinstance(fn, ast.FunctionDef) and fn.name in ("bars", "cross_section", "trading_days")):
+                    continue
+                args = {a.arg for a in fn.args.args}
+                if "start" not in args:
+                    continue
+                for node in ast.walk(fn):
+                    if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                        if any(isinstance(t, ast.Name) and t.id == "start" for t in targets):
+                            violations.append(f"{rel}: S15 {cls.name}.{fn.name} 改写了读取起始日期 start")
+
 
 def check_hardcoded(files, missing, violations):
     for f in files:
@@ -312,6 +414,10 @@ CHECKS = [
     check_module_yaml,
     check_field_contract,
     check_hardcoded,
+    # 第4单（设计 v2.3 §9）S10 / S11 / S15；S14 由 check_clocks 覆盖新增的扫描目录
+    check_ops_place_scope,
+    check_adapters_no_retry,
+    check_backtest_no_reader_wrap,
 ]
 
 
