@@ -394,16 +394,30 @@ def check_backtest_no_reader_wrap(files, missing, violations):
             continue
         for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
             for fn in cls.body:
-                if not (isinstance(fn, ast.FunctionDef) and fn.name in ("bars", "cross_section", "trading_days")):
+                if not (isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and fn.name in ("bars", "cross_section", "trading_days")):   # 门禁 P35：async def 同扫
                     continue
                 args = {a.arg for a in list(fn.args.args) + list(fn.args.posonlyargs)
                         + list(fn.args.kwonlyargs)}   # 门禁 P4：kw-only/pos-only 形参同扫
                 if "start" not in args:
                     continue
+                def _hits_start(tg):
+                    if isinstance(tg, ast.Name):
+                        return tg.id == "start"
+                    if isinstance(tg, (ast.Tuple, ast.List)):          # start, end = … 元组目标
+                        return any(_hits_start(e) for e in tg.elts)
+                    return False
                 for node in ast.walk(fn):
+                    tgs = []
                     if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-                        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                        if any(isinstance(t, ast.Name) and t.id == "start" for t in targets):
+                        tgs = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    elif isinstance(node, ast.NamedExpr):              # (start := …)
+                        tgs = [node.target]
+                    elif isinstance(node, ast.For):                    # for start in …
+                        tgs = [node.target]
+                    elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+                        tgs = [node.optional_vars]
+                    if any(_hits_start(t) for t in tgs):
                             violations.append(f"{rel}: S15 {cls.name}.{fn.name} 改写了读取起始日期 start")
 
 

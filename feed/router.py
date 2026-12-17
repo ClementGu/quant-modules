@@ -111,6 +111,7 @@ class FeedRouter:
         # 运行态（进程内；DB 只留痕事件）
         self._fails = {p: 0 for p in self._sources}
         self._cooling = {}            # provider -> (until_ts_epoch, backoff_s)
+        self._backoff = {}            # provider -> 上次退避秒数（跨恢复周期记忆，P38）
         self._state = "PRIMARY"
 
     # -- 时钟辅助：clock() 可为 ISO 串或 epoch 数（测试可注入） ----------
@@ -149,8 +150,11 @@ class FeedRouter:
     def _mark_fail(self, provider, now):
         self._fails[provider] = self._fails.get(provider, 0) + 1
         if self._fails[provider] >= self._fail_threshold:
-            prev = self._cooling.get(provider)
-            backoff = self._cool_base_s if prev is None else min(prev[1] * 2, self._cool_max_s)
+            # 门禁 P38：退避序列存独立状态——_cooling 恢复时被删，此前指数退避恒从
+            # cooling_base_min 重来，docstring「起指数退避、上限 max」不成立。
+            prev = self._backoff.get(provider)
+            backoff = self._cool_base_s if prev is None else min(prev * 2, self._cool_max_s)
+            self._backoff[provider] = backoff
             self._cooling[provider] = (now + backoff, backoff)
             self._fails[provider] = 0
             self._record_degraded("COOLING", f"fail_streak>={self._fail_threshold}", provider, None)
@@ -338,6 +342,27 @@ class FeedRouter:
                     raise FeedError(f"{provider}: 字段 {f} 为负，违反 feed 非负域前提（V23）")
 
 
+def _sink_wrap(fn):
+    """门禁 P44：sink 写方法统一 sqlite→EnvError(2) 映射（core/errors §3.6 禁裸抛 sqlite）。"""
+    import sqlite3 as _sq
+    from core.errors import QuantError
+
+    def inner(*a, **kw):
+        try:
+            return fn(*a, **kw)
+        except QuantError:
+            raise
+        except _sq.Error as e:
+            msg = str(e).lower()
+            if "no such table" in msg:
+                raise EnvError(f"feed_schema_missing: 0008 未应用: {e}") from e
+            if "locked" in msg or "busy" in msg:
+                raise EnvError(f"feed_db_busy: {e}") from e
+            raise EnvError(f"feed_sink_error: {e}") from e
+    inner.__name__ = fn.__name__
+    return inner
+
+
 class SqliteFeedSink:
     """analytics.db 落表器。seq 分配与写入同一 BEGIN IMMEDIATE 事务（V16）。"""
 
@@ -349,6 +374,7 @@ class SqliteFeedSink:
     def close(self):
         self._conn.close()
 
+    @_sink_wrap
     def write_snapshot(self, feed, freq, bar_close_ts, version, hash_, uri, rows,
                        manifest_json, unit_price, fetched_at, scope_hash):
         with self._conn:
@@ -366,6 +392,7 @@ class SqliteFeedSink:
                  unit_price, fetched_at, scope_hash),
             )
 
+    @_sink_wrap
     def write_degraded(self, feed, as_of, level, reason, from_source, to_source,
                        occurred_at, recovered_at=None):
         with self._conn:
@@ -380,6 +407,7 @@ class SqliteFeedSink:
                  occurred_at, recovered_at),
             )
 
+    @_sink_wrap
     def write_conflict(self, feed, as_of, symbol, kept_source, diff_pct, hash_a, hash_b,
                        bar_ts):
         with self._conn:

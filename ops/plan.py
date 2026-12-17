@@ -38,9 +38,8 @@ class OrderIntent:
     lot_size: int
     risk1: dict = field(default_factory=dict)
 
-    def to_json(self):
-        return {k: (list(v) if isinstance(v, tuple) else v) for k, v in self.__dict__.items()
-                if k != "band"}
+    # 门禁 P26：原 to_json 无调用方且自相矛盾（band 声明 tuple 化又被同法过滤掉），删除；
+    # 审计序列化唯一入口是 auth_intent 行（risk1_json / risk2_json）。
 
 
 def make_intent_id(run_id, signal_id, exec_date, seq, qty):
@@ -102,7 +101,7 @@ def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
             confidence=float(r["confidence"]), ref_close=float(ref),
             lot_size=sizing.lot_size)
         checks, rej = gate_one(it, risk_cfg, positions, last_closes, None,
-                               _day_orders(conn, exec_day), boards.get(key),
+                               _day_orders(conn, exec_day, iid), boards.get(key),
                                meta_ok=key in boards, is_trading_day=exec_day > r["date"])
         it = OrderIntent(**{**it.__dict__, "risk1": {
             "positions_hash": positions["hash"],
@@ -111,10 +110,13 @@ def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
             "ref_close": it.ref_close, "checks": checks}})
         status = "rejected" if rej else "risk_passed"
         persisted = _upsert_intent(conn, it, status, rej, clock)
-        if rej:
+        # 门禁 P36：重复 plan 命中既有行时归属以库内实况为准，返回清单与 DB 不再互相矛盾
+        eff = persisted["status"] if persisted else status
+        if eff == "rejected":
             rejected.append({"intent_id": it.intent_id, "market": it.market,
-                             "code": it.code, "stage": "gate1", "reason": rej})
-        else:
+                             "code": it.code, "stage": "gate1",
+                             "reason": persisted["reject_reason"] or rej})
+        elif eff in ("risk_passed", "waiting_confirm", "confirmed", "executed"):
             intents.append(persisted)
     return intents, rejected
 
@@ -137,8 +139,15 @@ def manual_sell_intent(conn, market, code, qty, exec_date, expire_date, position
         "equity_cents": _equity(positions, last_closes),
         "amount_cents": int(round(it.qty * it.ref_close * 100)),
         "ref_close": it.ref_close, "checks": {}}})
+    if last_closes.get((market, code)) is None:
+        # 门禁 P37：缺参考价不再静默 0.0（R 系恒过 + 下游 inf 偏差误计熔断），显式作废
+        it = OrderIntent(**{**it.__dict__, "risk1": {
+            "positions_hash": positions["hash"], "equity_cents": _equity(positions, last_closes),
+            "amount_cents": 0, "ref_close": None, "checks": {}}})
+        _upsert_intent(conn, it, "rejected", "manual_no_last_close", clock)
+        return it, "manual_no_last_close"
     checks, rej = gate_one(it, risk_cfg, positions, last_closes, None,
-                           _day_orders(conn, exec_date), boards.get((market, code)),
+                           _day_orders(conn, exec_date, iid), boards.get((market, code)),
                            meta_ok=(market, code) in boards, is_trading_day=True)
     it = OrderIntent(**{**it.__dict__, "risk1": {**it.risk1, "checks": checks}})
     _upsert_intent(conn, it, "rejected" if rej else "risk_passed", rej, clock)
@@ -154,7 +163,11 @@ def _equity(positions, last_closes):
     return compute_equity(positions, last_closes)
 
 
-def _day_orders(conn, day):
+def _day_orders(conn, day, exclude_id=None):
+    # 门禁 P36：R3 计数排除本意图自身行（重复 plan 不自增配额）
+    if exclude_id:
+        return conn.execute("SELECT COUNT(*) FROM auth_intent WHERE exec_date=? AND status NOT IN "
+                            "('rejected','expired') AND intent_id<>?", (day, exclude_id)).fetchone()[0]
     return conn.execute("SELECT COUNT(*) FROM auth_intent WHERE exec_date=? AND status NOT IN "
                         "('rejected','expired')", (day,)).fetchone()[0]
 

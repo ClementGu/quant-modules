@@ -56,12 +56,13 @@ def intent_transition(conn, intent_id, frm, to, clock, reason=None, extra=None):
         raise DataError(f"invalid_state_transition: auth_intent {intent_id} {frm}→{to}")
     now = clock()
     col = {"confirmed": "confirmed_at", "executed": "executed_at"}.get(to)
+    # 门禁 P46/P48：reject_reason 语义是拒绝原因——仅 to=='rejected' 落列；daily_grant 等
+    # 迁移 reason 只进 audit detail。此前 COALESCE 无差别写列，confirmed/executed 行被挂 reason。
+    # 终态失败（rejected/expired）落原因；confirmed/executed 等成功迁移 reason 只进审计。
+    conn.execute("UPDATE auth_intent SET status=?, reject_reason=? WHERE intent_id=?",
+                 (to, reason if to in ("rejected", "expired") else None, intent_id))
     if col:
-        conn.execute(f"UPDATE auth_intent SET status=?, {col}=?, reject_reason=COALESCE(?, reject_reason) "
-                     "WHERE intent_id=?", (to, now, reason, intent_id))
-    else:
-        conn.execute("UPDATE auth_intent SET status=?, reject_reason=COALESCE(?, reject_reason) "
-                     "WHERE intent_id=?", (to, reason, intent_id))
+        conn.execute(f"UPDATE auth_intent SET {col}=? WHERE intent_id=?", (now, intent_id))
     detail = {"intent_id": intent_id, "from": frm, "to": to, "reason": reason}
     if extra:
         detail.update(extra)

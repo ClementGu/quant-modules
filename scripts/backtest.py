@@ -81,14 +81,26 @@ def build_fee_model(cost_dir):
 
     def fees_fn(qty, price, side, exec_date):
         _, _, data, sha = select_profile(profiles, exec_date)
+        used.add(sha)
         out = compute_fees(qty, price, side, data)
         out["profile_hash"] = sha
         return out
 
-    complete = all(cost_complete(p[2]) for p in profiles)
+    # 门禁 P34：complete 不再按目录全版本聚合（2008/2023 滑点 none 会误伤完整版窗口）——
+    # 由 window_complete() 按本窗口实际命中版本计算。
+    used: set = set()
     # 门禁 P16：不再预聚合「全版本哈希」（无消费方且易被误当答案）——
     # cost_profile_hash 一律由 _window_cost_hash 按本窗口实际命中版本计算。
-    return FeeModel(fees_fn, complete), profiles
+    def window_complete(days):
+        """窗口实际命中版本的完整性：有成交用 fees_fn 记录集；零成交按窗口端点日选择。"""
+        by_sha = {sha: data for _, _, data, sha in profiles}
+        if used:
+            return all(cost_complete(by_sha[h]) for h in used)
+        if days:
+            return all(cost_complete(select_profile(profiles, d)[2]) for d in {days[0], days[-1]})
+        return all(cost_complete(p[2]) for p in profiles)   # 无窗口信息才退全聚合
+
+    return (FeeModel(fees_fn, True), profiles), window_complete
 
 
 def _window_cost_hash(result, profiles, args):
@@ -139,13 +151,14 @@ def main(argv=None) -> int:
             limit_pct_by_board=rules, limit_rules_hash=lr_hash,
         )
         max_warmup = max([m.warmup_days for m in mods.values()] + [sentiment_cfg.warmup_days])
-        fee_model, cost_profiles = build_fee_model(cfg.cost_profile)
+        (fee_model, cost_profiles), cost_window_complete = build_fee_model(cfg.cost_profile)
 
         market = SqliteMarketReader(args.market_db)
         store = AnalyticsStore(args.analytics_db)
         bt_id = store.allocate_bt_id(args.start, args.end)
         result = run_backtest(market, bt_id, cfg, pipe_cfg, sel_cfg, args.start, args.end, fee_model, max_warmup)
-        metric = compute_metrics(result.days, result.trades, cfg.capital_initial_cents, result.cost_complete)
+        win_complete = cost_window_complete(sorted(result.rules_hash_by_date) or [args.start, args.end])
+        metric = compute_metrics(result.days, result.trades, cfg.capital_initial_cents, win_complete)
         agg = hashlib.sha256(
             "".join(d + ":" + result.rules_hash_by_date[d] + "\n" for d in sorted(result.rules_hash_by_date))
             .encode("utf-8")).hexdigest()
@@ -163,7 +176,7 @@ def main(argv=None) -> int:
                 "cost_profile_hash": _window_cost_hash(result, cost_profiles, args),
                 "data_as_of": market.data_as_of, "start_date": args.start, "end_date": args.end,
                 "status": "degraded" if result.degraded_reasons else "ok",
-                "degraded_reasons_json": degraded, "cost_complete": int(result.cost_complete),
+                "degraded_reasons_json": degraded, "cost_complete": int(win_complete),
                 "capital_initial_cents": cfg.capital_initial_cents, "capital_final_cents": final,
                 "started_at": started_at, "finished_at": system_now(),
             },
@@ -172,7 +185,7 @@ def main(argv=None) -> int:
         out = {
             "bt_id": bt_id, "start": args.start, "end": args.end, "n_days": metric["n_days"],
             "status": "degraded" if result.degraded_reasons else "ok",
-            "cost_complete": result.cost_complete, "relative_rank_only": metric["relative_rank_only"],
+            "cost_complete": win_complete, "relative_rank_only": metric["relative_rank_only"],
             "capital_initial_cents": cfg.capital_initial_cents, "capital_final_cents": final,
             "total_return_pct": metric["total_return_pct"], "max_drawdown_pct": metric["max_drawdown_pct"],
             "n_closed": metric["n_closed"], "win_rate": metric["win_rate"],

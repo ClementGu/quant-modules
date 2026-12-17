@@ -125,6 +125,9 @@ def cmd_confirm(args, store, clock):
     row = store.conn.execute("SELECT intent_id, run_id, grant_id, market, code, side, qty, order_type, limit_price, signal_date, exec_date, expire_date, status, reject_reason, risk1_json, risk2_json, created_at, confirmed_at, expires_at, executed_at FROM auth_intent WHERE intent_id=?", (args.intent_id,)).fetchone()
     if row is None:
         raise DataError(f"intent_not_found: {args.intent_id}")
+    # 门禁 P30：确认必须仍在窗口内——超时只能由执行侧置 expired，CLI 不得放行迟到确认（A-18）
+    if str(row["expires_at"])[:19] < clock()[:19]:
+        raise DataError(f"confirm_window_elapsed: intent {args.intent_id} 确认窗已过")
     if not args.yes:
         return {"confirm_dry": {"intent_id": args.intent_id, "status": row["status"],
                                 "market": row["market"], "code": row["code"],
@@ -138,10 +141,10 @@ def cmd_confirm(args, store, clock):
 
 def cmd_halt(args, store, clock):
     risk_cfg = load_risk(args.risk)
-    A.halt(store.conn, args.grant_id, clock, reason="manual",
+    A.halt(store.conn, args.grant_id, clock, reason=args.reason,
            cooldown_min=int(risk_cfg["cooldown_min"]))
     store.conn.commit()
-    return {"grant_id": args.grant_id, "status": "HALTED", "reason": "manual"}
+    return {"grant_id": args.grant_id, "status": "HALTED", "reason": args.reason}
 
 
 def cmd_resume(args, store, clock):
@@ -270,10 +273,14 @@ def cmd_execute(args, store, clock):
         A.intent_transition(store.conn, r["intent_id"], "confirmed", "executed", lambda: ref_now)
         out_exec.append({"intent_id": r["intent_id"], "ack": ack.raw})
         A.check_grant_breach(store.conn, A.active_grant(store.conn, day, ref_now), day, lambda: ref_now)
-    # waiting_confirm 超时清扫（A-18）
-    store.conn.execute(
-        "UPDATE auth_intent SET status='expired', reject_reason='confirm_timeout' "
-        "WHERE status='waiting_confirm' AND expires_at < ?", (ref_now,))
+    # 门禁 P31：超时清扫走 intent_transition 逐行迁移——raw UPDATE 绕过状态机校验
+    # 且不写 audit_log，违反「状态迁移全部留痕」（ops/auth 文档不变量）。
+    stale = store.conn.execute(
+        "SELECT intent_id FROM auth_intent WHERE status='waiting_confirm' "
+        "AND expires_at < ?", (ref_now,)).fetchall()
+    for sr in stale:
+        A.intent_transition(store.conn, sr["intent_id"], "waiting_confirm", "expired",
+                            lambda: ref_now, "confirm_timeout")
     store.conn.commit()
     return {"executed": out_exec, "rejected": out_rej, "halted": halted}
 

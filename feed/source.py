@@ -51,6 +51,7 @@ class FakeSource(FeedSource):
     fail_seq: list = field(default_factory=list)
     health_seq: list = field(default_factory=list)
     quota_left: int = 10 ** 9
+    bars_fn: object = None            # 门禁 P27：兑现 docstring 承诺——自定义行注入（fetch 读取）
     fetch_calls: int = 0
     _health_calls: int = 0
 
@@ -94,6 +95,8 @@ class FakeSource(FeedSource):
                     for ts in self.bar_ts_list]
         if mode is not None:
             raise FeedUnavailable(f"{self.provider}: 未知注入 {mode!r}")
+        if self.bars_fn is not None:
+            return self.bars_fn(symbols, start, end, freq)
         # 行数校验：symbols × len(bar_ts_list) 齐
         out = []
         for ts in self.bar_ts_list:

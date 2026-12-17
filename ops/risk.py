@@ -146,8 +146,10 @@ def gate_two(intent, risk_cfg, exec_bar, board, is_st, limit_rules, grant_active
         return {"R13": "pass", "R9": "skip", "R10": "skip", "R11": "skip", "R12": "skip"}, \
             "exec_data_unavailable"
     pct = resolve_limit_pct(limit_rules, board, is_st, intent.exec_date)
-    up = round(float(exec_bar["prev_close"]) * (1 + pct), 2)
-    down = round(exec_bar["prev_close"] * (1 - pct), 2)
+    # 门禁 P42：涨跌停价一律走 matching.limit_prices（Decimal HALF_UP，M1 单一真相源）——
+    # 内建 round() 银行家舍入会在边界一分处让闸二与回测结论相反（违悲观侧原则）
+    from core.backtest.matching import limit_prices
+    up, down = limit_prices(exec_bar["prev_close"], pct)
     o = float(exec_bar["open"])
     if intent.side == "buy":
         checks["R9"] = "pass" if o < up else "fail"       # 一字/封死涨停不可买（开盘价口径，V12 悲观侧）

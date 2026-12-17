@@ -154,7 +154,7 @@ def compute_combo_inputs_hash(rules_hash, pool_hash, sources, date, phase) -> st
     payload = {
         "rules_hash": rules_hash,
         "pool_hash": pool_hash,
-        "inputs_hashes": sorted(hashes),
+        "inputs_hashes": sorted(set(hashes)),   # 门禁 P32：§2.2.1 是「源信号集合」——多 series 节点重复引用同一源信号时不得把哈希计重（sorted(set) 仍确定性）
         "date": date,
         "phase": phase,
     }

@@ -9,7 +9,7 @@ import datetime
 import hashlib
 from dataclasses import dataclass
 
-from core.backtest import matching
+# 门禁 P28：死导入（整模块引用）删除——下方全部走显式符号导入
 from core.backtest.matching import (REJECT_BELOW_MIN_LOT, SUPPORTED_BOARDS, Sizing, amount_cents,
                                     fill_reject_reason, limit_prices, order_qty)
 from core.context import Ctx
@@ -28,7 +28,9 @@ REASON_HOLD = "hold_expired"
 REASON_STOP = "stop_loss"
 REASON_TAKE = "take_profit"
 REJECT_BOARD = "board_not_supported"
-SCAN_FIELDS = ("market", "code", "open", "high", "low", "close")
+# 门禁 P33：撮合实际消费 volume/amount_cents——纳入空值前置扫描，
+# 否则 NULL volume 被 fill_reject_reason 误标涨跌停锁、NULL amount 让 CLI 把 TypeError 判成 env(2)
+SCAN_FIELDS = ("market", "code", "open", "high", "low", "close", "volume", "amount_cents")
 _RECENT_SPAN_DAYS = 60      # 先取约两个月的 bar 找「执行日前最近一根」，不够再放宽到全历史
 
 

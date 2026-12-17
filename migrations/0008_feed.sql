@@ -7,6 +7,11 @@
 -- V27/V28（设计 v2.4）：feed_conflict PK 加 bar_ts、feed_snapshot PK 加 scope_hash；
 -- PR 未合并 → 本文件就地修订（非新开 0009），开发库旧表直接重建、无回填。
 BEGIN;
+-- 门禁 P41：runner 按内容哈希重放本文件；仅 CREATE IF NOT EXISTS 会在旧结构库上跳过建表、
+-- 留下缺 scope_hash/bar_ts 的表（写入即 no such column）。按文件头「直接重建、无回填」显式 DROP。
+DROP TABLE IF EXISTS feed_snapshot;
+DROP TABLE IF EXISTS feed_degraded;
+DROP TABLE IF EXISTS feed_conflict;
 CREATE TABLE IF NOT EXISTS feed_snapshot (
   feed          TEXT NOT NULL,
   freq          TEXT NOT NULL,

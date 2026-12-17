@@ -129,6 +129,13 @@ def test_A18_per_order_default_window_and_no_skip_arg():
                                          "--positions", pos, "--market-db", mkt, "--limit-rules", _rules_file(tmp)])
         row = st.conn.execute("SELECT status, reject_reason FROM auth_intent").fetchone()
         assert row["status"] == "expired" and row["reject_reason"] == "confirm_timeout", dict(row)
+        # 门禁 P30：过期窗口的 confirm 必须被拒（不能靠 CLI 迟到放行绕过人工闸超时）
+        iid0 = st.conn.execute("SELECT intent_id FROM auth_intent LIMIT 1").fetchone()[0]
+        st.conn.execute("UPDATE auth_intent SET status='waiting_confirm', expires_at='2024-01-15T09:03:00' "
+                        "WHERE intent_id=?", (iid0,))
+        st.conn.commit()
+        rc, o = _run_cli(_base(adb) + ["confirm", "--intent-id", iid0, "--yes"])
+        assert rc == 1 and "confirm_window_elapsed" in o["error"], (rc, o)
         try:
             _run_cli(_base(adb) + ["execute", "--positions", pos, "--market-db", mkt, "--skip-confirm"])
             assert False, "跳过参数必须不存在"
@@ -145,7 +152,9 @@ def test_A18b_confirm_path_confirmed():
         _, out = _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos, "--market-db", mkt])
         iid = out["intents"][0]["intent_id"]
         _run_cli(_base(adb) + ["execute", "--exec-date", EXEC_D, "--positions", pos, "--market-db", mkt, "--limit-rules", _rules_file(tmp)])
-        st.conn.execute("UPDATE auth_intent SET status='waiting_confirm' WHERE intent_id=?", (iid,))
+        from datetime import datetime, timedelta, timezone
+        st.conn.execute("UPDATE auth_intent SET status='waiting_confirm', expires_at=? WHERE intent_id=?",
+                        ((datetime.now(timezone.utc) + timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%S"), iid))
         st.conn.commit()
         rc, o = _run_cli(_base(adb) + ["confirm", "--intent-id", iid, "--yes"])
         assert rc == 0 and o["status"] == "confirmed", o
