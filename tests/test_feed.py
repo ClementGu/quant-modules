@@ -158,9 +158,21 @@ def test_A26_conflict_keeps_priority_min_not_average():
         assert 10.01 not in closes, "禁止取平均"
         assert "feed_conflict" in res.degraded_reasons, res.degraded_reasons
         con = sqlite3.connect(db)
-        rows = con.execute("SELECT kept_source, diff_pct FROM feed_conflict").fetchall()
+        rows = con.execute("SELECT kept_source, diff_pct, hash_a, hash_b FROM feed_conflict").fetchall()
         assert len(rows) == 1 and rows[0][0] == "A", rows
         assert abs(rows[0][1] - _diff_pct_mid(10.0, 10.02)) < 1e-12
+        # H1（门禁 high/security）：A 为 no_redistribute 源（BASE_CFG），hash_a/hash_b
+        # 必须是 sha256 摘要而非 OHLCV 明文（§6.5 只存 hash/rows/manifest）。
+        for h in (rows[0][2], rows[0][3]):
+            assert h and len(h) == 64 and all(c in "0123456789abcdef" for c in h), \
+                f"hash 列必须是 sha256 hex，got {h!r}"
+            assert not h.lstrip().startswith("{"), "hash 列不得存明文 JSON bar"
+        from feed.router import _bars_hash
+        # PK(feed,as_of,symbol) 同票双 bar → upsert 留最后一次写入（末根时间戳）
+        bbars = b.fetch([("sz", "000001")], "s", "e", "1min")
+        assert rows[0][2] == _bars_hash([res.bars[-1]]), \
+            "hash_a 口径须与 feed_snapshot.hash 同函数（末根 bar 摘要）"
+        assert rows[0][3] == _bars_hash([bbars[-1]]), "hash_b 同为摘要口径，非明文"
         con.close()
     finally:
         os.remove(db)
@@ -182,6 +194,35 @@ def test_A26b_diff_pct_edge_cases():
         con = sqlite3.connect(db)
         assert con.execute("SELECT COUNT(*) FROM feed_conflict").fetchone()[0] == 0
         con.close()
+    finally:
+        os.remove(db)
+
+
+def test_H2_verifier_success_resets_fail_streak():
+    """H2（门禁 high/bug）：验证源（第二源）成功必须同样重置连败计数。
+
+    旧行为只 _mark_success(first_provider)：B 先败 2 次、之后多次作为验证源
+    成功仍不清零，再败 1 次即攒到阈值误入 COOLING。
+    """
+    db = _mk_db()
+    try:
+        a = FakeSource(provider="A", bar_ts_list=TS1)
+        b = FakeSource(provider="B", bar_ts_list=TS1,
+                       fail_seq=["429", "429", None, None, "429"])
+        r, _ = _router({"A": a, "B": b}, db=db)
+        syms = [("sz", "000001")]
+        r.bars(syms, "s", "e", "1min")
+        assert r._fails["B"] == 1, r._fails
+        r.bars(syms, "s", "e", "1min")
+        assert r._fails["B"] == 2, r._fails          # 阈值 3，未冷却
+        r.bars(syms, "s", "e", "1min")               # B 验证成功 #1
+        assert r._fails["B"] == 0, ("验证源成功应清连败（旧行为=2）", r._fails)
+        r.bars(syms, "s", "e", "1min")               # B 验证成功 #2
+        assert r._fails["B"] == 0, r._fails
+        r.bars(syms, "s", "e", "1min")               # B 再败 1 次
+        assert r._fails["B"] == 1 and "B" not in r._cooling, \
+            ("旧行为此处 2+1=3 已误入 COOLING", r._fails, list(r._cooling))
+        assert r._state == "PRIMARY"                  # 主用恒 A，路由不受扰动
     finally:
         os.remove(db)
 

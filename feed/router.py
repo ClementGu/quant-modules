@@ -217,8 +217,7 @@ class FeedRouter:
                         self._sink.write_conflict(
                             self.feed_name, _as_of_of([b], str(self._clock())[:10]),
                             f"{b.market}.{b.code}", first_provider, 2.0 if (va or vb) else 0.0,
-                            canonical_json(dict(zip(_BAR_KEYS, [b.market, b.code, b.date, b.open, b.high, b.low, b.close, b.volume, b.amount_cents]))),
-                            canonical_json(dict(zip(_BAR_KEYS, [ob.market, ob.code, ob.date, ob.open, ob.high, ob.low, ob.close, ob.volume, ob.amount_cents]))),
+                            _bars_hash([b]), _bars_hash([ob]),
                         )
                         break
                     d = _diff_pct_mid(float(va), float(vb))
@@ -227,8 +226,7 @@ class FeedRouter:
                         self._sink.write_conflict(
                             self.feed_name, _as_of_of([b], str(self._clock())[:10]),
                             f"{b.market}.{b.code}", first_provider, d,
-                            canonical_json(dict(zip(_BAR_KEYS, [b.market, b.code, b.date, b.open, b.high, b.low, b.close, b.volume, b.amount_cents]))),
-                            canonical_json(dict(zip(_BAR_KEYS, [ob.market, ob.code, ob.date, ob.open, ob.high, ob.low, ob.close, ob.volume, ob.amount_cents]))),
+                            _bars_hash([b]), _bars_hash([ob]),
                         )
                         break
             if conflicts:
@@ -236,7 +234,11 @@ class FeedRouter:
 
         for p in tried:
             reasons.append(f"{p}_failed")
+        # H2：本次实际返回数据的源（主用 + 验证源）都要重置连败计数，
+        # 否则验证源历史失败会跨成功累积，攒够阈值误入 COOLING。
         self._mark_success(first_provider)
+        if second is not None:
+            self._mark_success(second[0])
         idx = next(i for i, s in enumerate(self._order) if s["provider"] == first_provider)
         state = "PRIMARY" if idx == 0 else "SECONDARY"
         if state != self._state:
