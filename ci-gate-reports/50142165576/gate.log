@@ -1,0 +1,184 @@
+▸ base=main
+open-code-review v1.14.3 (f6379f71) linux/amd64
+built at: 2026-11-24T08:10:10Z
+https://github.com/alibaba/open-code-review
+▸ 判定脚本来自 origin/main
+▸ provider=deepseek model=deepseek-reasoner（key 由环境变量注入）
+▸ mode=review --from origin/main
+[ocr] 14 file(s) changed, reviewing 11 in /home/runner/work/quant-modules/quant-modules
+[ocr] Skipping tests/test_core.py — filtered by path/extension rules
+[ocr] Skipping tests/test_cost.py — filtered by path/extension rules
+[ocr] Skipping tests/test_feed.py — filtered by path/extension rules
+[ocr] Filtered 3 file(s) by include/exclude rules
+[ocr] estimated cost: ~11 file(s), est. 303K input + 58K output ≈ 361K total tokens (rough; agent tool-use inflates this — actual reported after run)
+[ocr] token budget: 14.0M (dispatch stops once exceeded)
+[ocr] Skipping plan phase for group "contracts/analytics/field_contract.yaml" (1 file(s), max 39 lines, total 39 lines)
+[ocr]   ▶ file_read file_path=migrations/0008_feed.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr] Round 1/2 added no new findings for group "contracts/analytics/field_contract.yaml"; stopping early
+[ocr] Plan completed for group "cost/__init__.py,cost/cost_profile.yaml,cost/model.py,cost/profile.py"
+[ocr]   ▶ file_read file_path=cost/profile.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=cost/model.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=cost/cost_profile.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[core/errors.py] search_text=class EnvError
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=from cost|import cost use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=tests/test_cost.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=cost_profile|cost/ use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr] Plan completed for group "feed/__init__.py,feed/config.py,feed/feed.yaml,feed/router.py,feed/source.py,migrations/0008_feed.sql"
+[ocr]   ▶ code_search search_text=recovered_at
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=scope_hash
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=migrations/
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ file_read file_path=migrations/0005_run_seq_lease.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0002_audit_log_pk.sql
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=_record_degraded
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=330 file_path=feed/router.py start_line=130
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=freq_support
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=feed/config.py start_line=150 end_line=179
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=120 file_path=tests/test_feed.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py start_line=515 end_line=560
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=cost_profile
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=feed_degraded
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=schema_history
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=class EnvError
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_cost.py end_line=80
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/analytics.py start_line=1 end_line=140
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=196 file_path=tests/test_cost.py start_line=80
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[*.md *.txt *.yaml] search_text=recovered_at
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=feed_config_invalid
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=from cost|import cost|cost\. use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=bars_fn
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=credential_ref
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=def system_now
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[*.py] search_text=fromisoformat
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=80 file_path=core/context.py start_line=50
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=feed/config.py start_line=1 end_line=150
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=feed/router.py start_line=1 end_line=130
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_find query_name=设计
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=docs
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py start_line=108 end_line=180
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py start_line=335 end_line=470
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=.health()
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=FeedRouter
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=cost/model.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read_diff
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ file_find query_name=migrations/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=from feed|import feed use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=feed_snapshot|feed_degraded|feed_conflict
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py start_line=500 end_line=673
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=docs
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=.md
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ code_search file_paths=[*.py] search_text=apply_migrations|migrations use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read start_line=1 end_line=140 file_path=core/analytics.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[scripts/ core/ selector/ combos/ modules/] search_text=feed
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=feed
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ code_search search_text=field_map
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=cost_hint|unit_price|month_cap
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=cost_hint|unit_price|month_cap use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=field_contract
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py start_line=245 end_line=320
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py start_line=1 end_line=245
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr] Results written to ocr-report.json
+────────────────────────────────────────────────────────
+status=complete  files_reviewed=11  comments=11
+severity: low=3, medium=8
+tokens=1915320  elapsed=5m16s
+
+✓ 通过：11 个文件审过，critical,high 级别 0 条。
+  注意口径：这只说明「ocr 没报严重问题」，不等于代码合格——
+  官方承认其大 PR 召回低于通用 agent，是拿召回换精度。
+verdict=pass
+coverage=11
+blocked=0
+────────────────────────────────────────────────────────
+门禁结论：exit 0
