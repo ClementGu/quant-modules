@@ -88,7 +88,17 @@ def build_fee_model(cost_dir):
     complete = all(cost_complete(p[2]) for p in profiles)
     hashes = sorted(p[3] for p in profiles)
     agg = hashes[0] if len(hashes) == 1 else hashlib.sha256("\n".join(hashes).encode("utf-8")).hexdigest()
-    return FeeModel(fees_fn, complete), agg
+    return (FeeModel(fees_fn, complete), agg), profiles
+
+
+def _window_cost_hash(result, profiles, args, fallback):
+    from cost.profile import select_profile
+    if result.cost_profile_hashes:
+        hs = sorted(set(result.cost_profile_hashes))
+        return hs[0] if len(hs) == 1 else hashlib.sha256("\n".join(hs).encode("utf-8")).hexdigest()
+    days = sorted(result.rules_hash_by_date) or [args.start, args.end]
+    hs = sorted({select_profile(profiles, d)[3] for d in days})
+    return hs[0] if len(hs) == 1 else hashlib.sha256("\n".join(hs).encode("utf-8")).hexdigest()
 
 
 def main(argv=None) -> int:
@@ -129,7 +139,7 @@ def main(argv=None) -> int:
             limit_pct_by_board=rules, limit_rules_hash=lr_hash,
         )
         max_warmup = max([m.warmup_days for m in mods.values()] + [sentiment_cfg.warmup_days])
-        fee_model, cost_hash = build_fee_model(cfg.cost_profile)
+        (fee_model, cost_hash), cost_profiles = build_fee_model(cfg.cost_profile)
 
         market = SqliteMarketReader(args.market_db)
         store = AnalyticsStore(args.analytics_db)
@@ -147,9 +157,10 @@ def main(argv=None) -> int:
                 "combo_id": cfg.combo_id, "combo_hash": combo_hash, "bt_universe_agg_hash": agg,
                 "limit_rules_hash": lr_hash,
                 # 设计 §7：单份配置 = sha256(文件原始字节)；区间内用到多份时对各自哈希拼接再取哈希
-                "cost_profile_hash": (result.cost_profile_hashes[0] if len(result.cost_profile_hashes) == 1
-                                     else hashlib.sha256("\n".join(result.cost_profile_hashes).encode("utf-8")).hexdigest()
-                                     if result.cost_profile_hashes else cost_hash),
+                # 设计 §7：单份配置 = sha256(文件原始字节)；区间多份时对各自哈希拼接再取哈希。
+                # 零成交窗口不再回退「全版本聚合」（审计失真——V25 多版下会把未用版本记进去），
+                # 改为本窗口逐日 select_profile 实际会用的版本集合。
+                "cost_profile_hash": _window_cost_hash(result, cost_profiles, args, cost_hash),
                 "data_as_of": market.data_as_of, "start_date": args.start, "end_date": args.end,
                 "status": "degraded" if result.degraded_reasons else "ok",
                 "degraded_reasons_json": degraded, "cost_complete": int(result.cost_complete),

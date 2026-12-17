@@ -138,6 +138,50 @@ def check(name, cond, detail=""):
     print(f"  PASS {name}")
 
 
+class _LateCalMarket:
+    """日历只覆盖近期：历史窗口回测日必须截到 end（resolve_calendar head 边界回归）。"""
+    ALL = [f"2024-12-{d:02d}" for d in range(11, 21)] + [f"2008-{m:02d}-{d:02d}"
+                                                         for m, ds in ((9, range(22, 27)), (10, range(9, 11))) for d in ds]
+
+    def trading_days(self, start, end, as_of=None):
+        return [d for d in self.ALL if d >= "2024-12-11" and start <= d <= end]
+
+    def daily_dates(self, start, end, as_of=None):
+        return sorted(d for d in self.ALL if start <= d <= end)
+
+
+def test_resolve_calendar_head_clipped_to_end():
+    days, deg = engine.resolve_calendar(_LateCalMarket(), "2008-09-22", "2008-10-10")
+    assert days == _LateCalMarket().daily_dates("2008-09-22", "2008-10-10"), days
+    assert len(days) == 7, days
+    assert deg == [engine.CAL_DEGRADED]
+
+
+def test_window_cost_hash_zero_trade_uses_selected_versions():
+    """零成交窗口：cost_profile_hash = 本窗口逐日实际选中的版本（不回退全版本聚合）。"""
+    import importlib.util
+    from types import SimpleNamespace
+    # test_cli_end_to_end 注入的 sys.modules["cost.profile"] 假体会泄漏到本用例
+    # （该文件按名字序运行），先弹出假模块、用真实 cost 包（已知测试缺口，见回执）。
+    for _m in ("cost", "cost.model", "cost.profile"):
+        sys.modules.pop(_m, None)
+    importlib.invalidate_caches()
+    spec = importlib.util.spec_from_file_location(
+        "bt_cli", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "backtest.py"))
+    bt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bt)
+    profiles = [("2008-09-19", "p1", {}, "shaA"), ("2023-08-28", "p2", {}, "shaB"),
+                ("2026-12-17", "p3", {}, "shaC")]
+    r23 = SimpleNamespace(cost_profile_hashes=(), rules_hash_by_date={"2023-09-01": "x", "2023-09-05": "x"})
+    assert bt._window_cost_hash(r23, profiles, SimpleNamespace(start="2023-08-29", end="2023-09-05"), "agg") == "shaB"
+    r08 = SimpleNamespace(cost_profile_hashes=(), rules_hash_by_date={"2008-09-22": "x"})
+    assert bt._window_cost_hash(r08, profiles, SimpleNamespace(start="2008-09-22", end="2008-10-10"), "agg") == "shaA"
+    mix = SimpleNamespace(cost_profile_hashes=(), rules_hash_by_date={"2008-09-22": "x", "2023-09-01": "x"})
+    import hashlib
+    assert bt._window_cost_hash(mix, profiles, SimpleNamespace(start="a", end="b"), "agg") == \
+        hashlib.sha256(b"shaA\nshaB").hexdigest()
+
+
 def test_hand_calc():
     """A-13：2 个交易日、1 笔完整买卖，费率全已知，指标与手算逐位相等。"""
     p = prices_series({"2024-01-04": (10.0, 11.0), "2024-01-05": (11.0, 11.0)})

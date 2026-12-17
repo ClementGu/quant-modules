@@ -140,7 +140,10 @@ def resolve_calendar(market, start, end):
         return market.daily_dates(start, end), [CAL_MISSING]
     cal = [d for d in full if start <= d <= end]
     if full[0] > start:
-        head = market.daily_dates(start, _prev_day(full[0]))
+        # head 段必须截到 end：min(end, 日历首日前一天)——否则历史窗口（V25 支持
+        # 2008-09-19 起）会把「start..日历起点」之间的全部年份卷进回测日（真实库实测
+        # n_days=3940 的事故即此）。
+        head = market.daily_dates(start, min(end, _prev_day(full[0])))
         return head + cal, [CAL_DEGRADED]
     return cal, []
 

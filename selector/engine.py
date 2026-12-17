@@ -66,7 +66,11 @@ def apply_selector(ctx, cfg: SelectorConfig) -> UniverseResult:
     if not market.trading_days(run_day, run_day, as_of=as_of):
         if not market.trading_days("0000-00-00", "9999-99-99", as_of=data_as_of):
             raise EnvError("trade_calendar_empty: trade_calendar 无任何交易日")
-        raise EnvError(f"as_of_not_trading_day: {run_day} 不是交易日")
+        # 日历不覆盖历史段（数据层 trade_calendar 自 2024-12 起）时，与
+        # engine.resolve_calendar 同法回落 daily_dates：当日有真实 bar 即视为交易日。
+        # 否则 V25「回测支持起点 2008-09-19」的历史窗口会被误杀。两者皆空才判非交易日。
+        if not market.daily_dates(run_day, run_day):
+            raise EnvError(f"as_of_not_trading_day: {run_day} 不是交易日")
 
     counts = {k: 0 for k in _COUNT_KEYS}
     counts["total"] = total
