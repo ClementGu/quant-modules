@@ -1,0 +1,195 @@
+▸ base=main
+open-code-review v1.14.3 (f6379f71) linux/amd64
+built at: 2026-11-24T08:10:10Z
+https://github.com/alibaba/open-code-review
+▸ 判定脚本来自 origin/main
+▸ provider=deepseek model=deepseek-reasoner（key 由环境变量注入）
+▸ mode=review --from origin/main
+[ocr] 14 file(s) changed, reviewing 11 in /home/runner/work/quant-modules/quant-modules
+[ocr] Skipping tests/test_core.py — filtered by path/extension rules
+[ocr] Skipping tests/test_cost.py — filtered by path/extension rules
+[ocr] Skipping tests/test_feed.py — filtered by path/extension rules
+[ocr] Filtered 3 file(s) by include/exclude rules
+[ocr] estimated cost: ~11 file(s), est. 287K input + 58K output ≈ 345K total tokens (rough; agent tool-use inflates this — actual reported after run)
+[ocr] token budget: 14.0M (dispatch stops once exceeded)
+[ocr] Skipping plan phase for group "migrations/0008_feed.sql" (1 file(s), max 42 lines, total 42 lines)
+[ocr] Skipping plan phase for group "contracts/analytics/field_contract.yaml" (1 file(s), max 36 lines, total 36 lines)
+[ocr]   ▶ file_read file_path=feed/router.py
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_read file_path=feed/source.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0008_feed.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=field_contract
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=manifest_json
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=feed/router.py start_line=280 end_line=388
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py start_line=250 end_line=310
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=migrations/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=feed/feed.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[feed/router.py tests/test_feed.py] search_text=COOLING|RECOVERED|SECONDARY
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[tests/test_feed.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=migrations/0005_run_seq_lease.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=0008_feed
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=COOLING
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=feed_snapshot
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py start_line=1 end_line=120
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=diff_pct
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ file_read end_line=280 file_path=feed/router.py start_line=155
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=0005_run_seq_lease file_patterns=[*.py *.md *.yaml *.yml *.sh *.toml]
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ code_search search_text=migrations file_patterns=[*.py]
+[ocr]   ✔ code_search (4ms)
+[ocr] Round 1/2 added no new findings for group "contracts/analytics/field_contract.yaml"; stopping early
+[ocr]   ▶ file_read start_line=30 end_line=140 file_path=core/analytics.py
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ code_search search_text=field_contract
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=migrations/0001_analytics.sql
+[ocr]   ✔ file_read (2ms)
+[ocr] Plan completed for group "cost/__init__.py,cost/cost_profile.yaml,cost/model.py,cost/profile.py"
+[ocr]   ▶ code_search search_text=cost_complete file_patterns=[*.py]
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=select_profile file_patterns=[*.py]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=load_profiles file_patterns=[*.py]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=compute_fees file_patterns=[*.py]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py start_line=300 end_line=350
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_cost.py
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ code_search search_text=cost_profile_missing
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=vol_scaled
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read_diff
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ file_find query_name=migrations/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=migrations/0001_analytics.sql
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_read file_path=migrations/0005_run_seq_lease.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0006_feed.sql
+[ocr]   ✘ file_read failed: file "migrations/0006_feed.sql" not found: git show fe68d349ccf3d5595b1f92d49f0d06c731c1a04a:migrations/0006_feed.sql: exit status 128: fatal: path 'migrations/0006_feed.sql' does not exist in 'fe68d349ccf3d5595b1f92d49f0d06c731c1a04a'
+
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ code_search search_text=feed_snapshot
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=0008_feed
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py start_line=1 end_line=360
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_find query_name=core/errors
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=tests/test_cost.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr] Plan completed for group "feed/__init__.py,feed/config.py,feed/feed.yaml,feed/router.py,feed/source.py"
+[ocr]   ▶ file_read_diff
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0008_feed.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=freq_support
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=no_raw_display
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=_now_iso|_LEVELS|_SOURCE_REQUIRED use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=def canonical_json
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ code_search search_text=selfcheck
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ file_find query_name=selfcheck
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search file_patterns=[scripts/selfcheck.py] search_text=cost|open\(|datetime|clock|硬编码|路径 use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (1ms)
+[ocr]   ▶ code_search search_text=feed.yaml|cost_profile.yaml use_perl_regexp=true
+[ocr]   ✔ code_search (5ms)
+[ocr] Round 2/2 added no new findings for group "cost/__init__.py,cost/cost_profile.yaml,cost/model.py,cost/profile.py"; stopping early
+[ocr]   ▶ file_read file_path=migrations/0008_feed.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=cost/model.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=class Bar
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=def canonical_json
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=core/context.py end_line=60 start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read start_line=30 file_path=core/signal.py end_line=60
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=health_probe_ok|RECOVERED|recovered use_perl_regexp=true
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ code_search search_text=FeedRouter|FeedMarketReader|SqliteFeedSink use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ file_read file_path=core/context.py start_line=60 end_line=135
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=_wrap_sqlite
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py start_line=100 end_line=200
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py end_line=100
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr] Results written to ocr-report.json
+────────────────────────────────────────────────────────
+status=complete  files_reviewed=11  comments=23
+severity: high=2, low=10, medium=11
+tokens=1458157  elapsed=4m36s
+
+✗ 存在 2 条 fail 级别发现（阈值 critical,high），门禁拦截：
+   [high/security] feed/router.py:226  `hash_a`/`hash_b` receive the full canonical JSON of both bars (market/code/date/open/high/low/close/volume/amount_cents), not hashes. This persists raw OHLCV values into `feed_con
+   [high/bug] feed/router.py:189  Only `first_provider` ever gets its consecutive-failure counter reset (`self._mark_success(first_provider)` further down). When the verification (second) source returns data succes
+verdict=blocked
+coverage=11
+blocked=2
+────────────────────────────────────────────────────────
+门禁结论：exit 1
