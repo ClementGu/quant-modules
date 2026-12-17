@@ -85,10 +85,13 @@ class FakeSource(FeedSource):
         if mode == "quota":
             raise FeedQuota(f"{self.provider}: quota_exhausted")
         if mode == "rowcount":
-            return [Bar(market=s[0], code=s[1], date=ts, open=self.price, high=self.price,
+            # F8 负例注入：只回请求 symbols 的第一个（其余标的整只缺失），
+            # 触发 router 的「标的未覆盖」失败判定 → 降级，而非静默少票。
+            s0 = symbols[0]
+            return [Bar(market=s0[0], code=s0[1], date=ts, open=self.price, high=self.price,
                         low=self.price, close=self.price, volume=self.volume,
                         amount_cents=self.amount_cents)
-                    for ts in self.bar_ts_list[:1] for s in symbols]   # 行数少于请求
+                    for ts in self.bar_ts_list]
         if mode is not None:
             raise FeedUnavailable(f"{self.provider}: 未知注入 {mode!r}")
         # 行数校验：symbols × len(bar_ts_list) 齐

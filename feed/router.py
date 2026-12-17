@@ -114,7 +114,9 @@ class FeedRouter:
         return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
 
     def _now_iso(self):
-        v = self._clock()
+        return self._iso_of(self._clock())
+
+    def _iso_of(self, v):
         if isinstance(v, (int, float)):
             from datetime import datetime, timezone
             return datetime.fromtimestamp(float(v), timezone.utc).strftime("%Y-%m-%d")
@@ -153,8 +155,12 @@ class FeedRouter:
         return False
 
     def _record_degraded(self, level, reason, from_source, to_source, recovered_at=None):
-        self._sink.write_degraded(self.feed_name, self._now_iso()[:10], level, reason,
-                                  from_source, to_source, str(self._clock()), recovered_at)
+        # F6：一次采样 clock() 同时派生 as_of 与 occurred_at。注入跨日时钟时，
+        # 修复前两次 clock() 会把事件两半钉到不同 as_of 日（实测 12-17/12-18）。
+        t = self._clock()
+        as_of = self._iso_of(t)[:10]
+        self._sink.write_degraded(self.feed_name, as_of, level, reason,
+                                  from_source, to_source, self._iso_of(t), recovered_at)
 
     # -- 主入口 ----------------------------------------------------------
 
@@ -166,7 +172,7 @@ class FeedRouter:
         def _fetch(provider):
             src = self._impl[provider]
             bars = src.fetch(symbols, start, end, freq)
-            self._validate(provider, bars)
+            self._validate(provider, bars, symbols)
             return bars
 
         tried = []
@@ -268,7 +274,7 @@ class FeedRouter:
 
     # -- 校验（§6.4 失败判定：字段缺 / 行数不符 / 标的未覆盖 / 配额） ----
 
-    def _validate(self, provider, bars):
+    def _validate(self, provider, bars, symbols):
         meta = self._sources[provider]
         src = self._impl[provider]
         caps = src.capabilities()
@@ -278,6 +284,12 @@ class FeedRouter:
             for b in bars:
                 if (b.market, b.code) not in allowed:
                     raise FeedError(f"{provider}: 标的未覆盖 {b.market}.{b.code}")
+        # F8（§6.4 失败判定「标的未覆盖」，设计 §751）：返回行必须覆盖全部请求
+        # symbols；缺任一 → FeedError → 该源按失败降级，禁止静默少票。
+        covered = {(b.market, b.code) for b in bars}
+        missing = [f"{m}.{c}" for (m, c) in symbols if (m, c) not in covered]
+        if missing:
+            raise FeedError(f"{provider}: 标的未覆盖 {','.join(missing)}（返回行未含请求标的）")
         required = set(meta["field_map"].keys())
         for b in bars:
             for f in required:

@@ -256,6 +256,62 @@ def test_config_stitch_policy_and_missing_field_rejected():
             assert "文件缺失" in str(e)
 
 
+def test_F8_rowcount_short_response_degrades():
+    """F8：源返回行未覆盖请求 symbols → 失败判定走降级，禁止静默少票。
+
+    设计 §6.4/§751：「行数与请求区间不符 / 标的未覆盖」属失败判定。
+    实测锚（workbuddy）：请求 2 ts 只回 1 行曾被静默接受。
+    """
+    db = _mk_db()
+    a = FakeSource(provider="A", bar_ts_list=TS1, fail_seq=["rowcount"])
+    b = FakeSource(provider="B", bar_ts_list=TS1)
+    r, _ = _router({"A": a, "B": b}, db=db)
+    res = r.bars([("sz", "000001"), ("sz", "000002")], "2026-12-17", "2026-12-17", "1min")
+    assert res.source == "B" and res.state == "SECONDARY", res
+    assert "A_failed" in res.degraded_reasons, res.degraded_reasons
+    covered = {(x.market, x.code) for x in res.bars}
+    assert covered == {("sz", "000001"), ("sz", "000002")}, covered  # 次源补全，不得缺票
+    # 反例：全源都缺票 → EnvError(2) feed_unavailable，不得带缺票成功返回
+    a2 = FakeSource(provider="A", bar_ts_list=TS1, fail_seq=["rowcount"] * 8)
+    b2 = FakeSource(provider="B", bar_ts_list=TS1, fail_seq=["rowcount"] * 8)
+    r2, _ = _router({"A": a2, "B": b2}, db=_mk_db())
+    try:
+        r2.bars([("sz", "000001"), ("sz", "000002")], "2026-12-17", "2026-12-17", "1min")
+        assert False, "全源缺票应 EnvError(2)"
+    except EnvError as e:
+        assert "feed_unavailable" in str(e) and e.code == 2
+
+
+def test_F6_degraded_record_single_clock_sample():
+    """F6：feed_degraded 的 as_of 与 occurred_at 必须同一次 clock() 采样派生。
+
+    注入逐次 +1 天的时钟：修复前 _record_degraded 调 clock() 两次，
+    跨日时 as_of=12-17 而 occurred_at=12-18；修复后两值恒同日。
+    """
+    from datetime import datetime, timedelta
+
+    class DaySteppingClock:
+        def __init__(self, start="2026-12-17T10:00:00"):
+            self._t = datetime.fromisoformat(start)
+
+        def __call__(self):
+            v = self._t.isoformat()
+            self._t += timedelta(days=1)
+            return v
+
+    db = _mk_db()
+    a = FakeSource(provider="A", bar_ts_list=TS1, fail_seq=["429"])
+    b = FakeSource(provider="B", bar_ts_list=TS1)
+    r, _ = _router({"A": a, "B": b}, clock=DaySteppingClock(), db=db)
+    r.bars([("sz", "000001")], "2026-12-17", "2026-12-17", "1min")
+    con = sqlite3.connect(db)
+    rows = con.execute("SELECT as_of, occurred_at, level, reason FROM feed_degraded").fetchall()
+    con.close()
+    assert rows, "A 失败路由到 B 应留 route 降级痕"
+    for as_of, occurred, level, reason in rows:
+        assert occurred[:10] == as_of, (level, reason, as_of, occurred)
+
+
 def test_repo_feed_yaml_loads_and_migrations_idempotent():
     """仓库自带 feed.yaml 必须能通过自身 schema 校验；0008 双跑幂等。"""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
