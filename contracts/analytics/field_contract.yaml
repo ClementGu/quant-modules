@@ -105,6 +105,58 @@ tables:
       by_year_json:          {type: TEXT, nullable: false}
       relative_rank_only:    {type: INTEGER, nullable: false, enum: [0, 1]}
   # —— 第4单 feed 层（migrations/0008_feed.sql，千问分支）——
+  # ---- 第4单操作层（migrations/0007_ops_auth.sql，千问接手）----
+  auth_grant:
+    pk: [grant_id]
+    fields:
+      grant_id:           {type: TEXT, nullable: false}
+      grant_date:         {type: TEXT, nullable: false}
+      profile:            {type: TEXT, nullable: false}
+      status:             {type: TEXT, nullable: false, enum: [NONE, GRANTED, ACTIVE, HALTED, EXPIRED, REVOKED]}
+      single_max_cents:   {type: INTEGER, nullable: false, min: 0}
+      gross_max_cents:    {type: INTEGER, nullable: false, min: 0}
+      max_drawdown_pct:   {type: REAL, nullable: true}
+      expires_at:         {type: TEXT, nullable: false}
+      cooldown_until:     {type: TEXT, nullable: true}
+      halt_reason:        {type: TEXT, nullable: true}
+      created_at:         {type: TEXT, nullable: false}
+      activated_at:       {type: TEXT, nullable: true}
+      halted_at:          {type: TEXT, nullable: true}
+  auth_intent:
+    pk: [intent_id]
+    fields:
+      intent_id:     {type: TEXT, nullable: false}
+      run_id:        {type: TEXT, nullable: false}
+      grant_id:      {type: TEXT, nullable: true}
+      market:        {type: TEXT, nullable: false}
+      code:          {type: TEXT, nullable: false}
+      side:          {type: TEXT, nullable: false, enum: [buy, sell]}
+      qty:           {type: INTEGER, nullable: false, min: 1}
+      order_type:    {type: TEXT, nullable: false, enum: [market, limit]}
+      limit_price:   {type: REAL, nullable: true}
+      signal_date:   {type: TEXT, nullable: false}
+      exec_date:     {type: TEXT, nullable: false}
+      expire_date:   {type: TEXT, nullable: false}
+      status:        {type: TEXT, nullable: false, enum: [intent, risk_passed, waiting_confirm, confirmed, rejected, expired, executed]}
+      reject_reason: {type: TEXT, nullable: true}
+      risk1_json:    {type: TEXT, nullable: false}
+      risk2_json:    {type: TEXT, nullable: true}
+      created_at:    {type: TEXT, nullable: false}
+      confirmed_at:  {type: TEXT, nullable: true}
+      expires_at:    {type: TEXT, nullable: false}
+      executed_at:   {type: TEXT, nullable: true}
+  exec_audit:
+    pk: [id]
+    fields:
+      id:           {type: INTEGER, nullable: false}
+      intent_id:    {type: TEXT, nullable: false}
+      adapter:      {type: TEXT, nullable: false}
+      action:       {type: TEXT, nullable: false, enum: [place, query, cancel, abort_mismatch]}
+      before_hash:  {type: TEXT, nullable: true}
+      after_hash:   {type: TEXT, nullable: true}
+      detail_json:  {type: TEXT, nullable: true}
+      ts:           {type: TEXT, nullable: false}
+
   feed_snapshot:
     pk: [feed, freq, bar_close_ts, scope_hash]   # V28（设计 v2.4）
 

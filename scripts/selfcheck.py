@@ -26,6 +26,9 @@ SCAN_PY_GLOBS = [
     "ops/*.py",
     "ops/adapters/*.py",
     "scripts/ops.py",
+    # 第4单千问接手：S12/S13 的扫描目录接入（设计 §9；豆包分支只写了 S10/S11/S15）
+    "feed/*.py",
+    "cost/*.py",
 ]
 
 # §7-1：设计原文正则的尾部 \b 在 * 后要求右侧为单词字符，而真实 SQL 的 SELECT * FROM 在 * 后是空格，
@@ -405,6 +408,64 @@ def check_hardcoded(files, missing, violations):
             violations.append(f"{_relpath(f)}: 硬编码端口")
 
 
+def check_feed_no_raw_persist(files, missing, violations):
+    """S12：feed/ 内 fetch 取回的原始 bar 变量直接流入 execute(/print( → 拦。
+
+    [推断] v1 判据为「同一名字直传」级污点（fetch 结果先赋给变量、该变量再原样
+    作为 execute/print 实参）；经 _bars_hash 等派生函数后传入不算违规——摘要正是
+    设计允许的落库形态。跨别名传播的深层数据流不在本规则射程（记已知限制）。
+    """
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("feed/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue
+        tainted = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) \
+                    and isinstance(node.value.func, ast.Attribute) and node.value.func.attr == "fetch":
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        tainted.add(t.id)
+        if not tainted:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            fname = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+            if fname not in ("execute", "print"):
+                continue
+            def _flat(xs):
+                for x in xs:
+                    if isinstance(x, (ast.Tuple, ast.List)):
+                        yield from _flat(x.elts)
+                    else:
+                        yield x
+            args = list(_flat(list(node.args) + [kw.value for kw in node.keywords]))
+            if any(isinstance(a, ast.Name) and a.id in tainted for a in args):
+                violations.append(f"{rel}: S12 fetch 原始 bar {getattr([a for a in args if isinstance(a, ast.Name) and a.id in tainted][0], 'id', '')!r} 直接流入 {fname}(")
+                break
+
+
+def check_cost_no_rate_literals(files, missing, violations):
+    """S13：cost/ 内出现费率数值字面量（0<v<1 浮点）→ 拦；费率只能来自 profile。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("cost/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, float) and 0 < node.value < 1:
+                violations.append(f"{rel}: S13 出现疑似费率字面量 {node.value!r}（费率一律来自 cost_profile）")
+
+
 CHECKS = [
     check_select_star,
     check_clocks,
@@ -418,6 +479,8 @@ CHECKS = [
     check_ops_place_scope,
     check_adapters_no_retry,
     check_backtest_no_reader_wrap,
+    check_feed_no_raw_persist,
+    check_cost_no_rate_literals,
 ]
 
 

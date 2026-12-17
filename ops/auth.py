@@ -1,0 +1,193 @@
+"""授权两档 + 状态机 + 熔断复位（第4单设计 v2.4 §5）。
+
+合法迁移（§5.1 钉死，其余一律 DataError(1) invalid_state_transition）：
+  auth_grant:  NONE→GRANTED→ACTIVE→{HALTED|EXPIRED|REVOKED}；HALTED→GRANTED（次日复位新建行）
+  auth_intent: intent→risk_passed→waiting_confirm→{confirmed|expired}；
+               confirmed→{executed|rejected}；risk_passed→rejected（闸二）；intent→rejected（闸一）
+所有迁移写 audit_log（actor='ops'，action=grant/intent_<FROM>_to_<TO> / circuit_breaker / cooled_down）。
+无时钟调用（S14）：now 由调用方注入（ISO 串）。
+"""
+
+from core.errors import DataError
+from core.signal import canonical_json
+
+GRANT_FLOW = {
+    ("NONE", "GRANTED"), ("GRANTED", "ACTIVE"),
+    ("ACTIVE", "HALTED"), ("ACTIVE", "EXPIRED"), ("ACTIVE", "REVOKED"),
+    ("HALTED", "GRANTED"),                       # 复位 = 新行，旧行保持 HALTED
+}
+INTENT_FLOW = {
+    ("intent", "risk_passed"), ("intent", "rejected"),
+    ("risk_passed", "waiting_confirm"), ("risk_passed", "rejected"),
+    ("waiting_confirm", "confirmed"), ("waiting_confirm", "expired"),
+    ("confirmed", "executed"), ("confirmed", "rejected"),
+}
+
+
+def _audit(conn, clock, action, target, detail):
+    conn.execute(
+        "INSERT INTO audit_log (ts, actor, action, target, detail_json) VALUES (?,?,?,?,?)",
+        (clock(), "ops", action, target, canonical_json(detail)))
+
+
+def grant_transition(conn, grant_id, frm, to, clock, reason=None):
+    if (frm, to) not in GRANT_FLOW:
+        raise DataError(f"invalid_state_transition: auth_grant {grant_id} {frm}→{to}")
+    now = clock()
+    # 显式分支（不用动态拼列名）
+    if to == "ACTIVE":
+        conn.execute("UPDATE auth_grant SET status='ACTIVE', activated_at=? WHERE grant_id=?", (now, grant_id))
+    elif to == "HALTED":
+        conn.execute("UPDATE auth_grant SET status='HALTED', halted_at=?, halt_reason=?, cooldown_until=? "
+                     "WHERE grant_id=?", (now, reason, _plus_min(now, 30), grant_id))
+    else:
+        conn.execute("UPDATE auth_grant SET status=?, halt_reason=COALESCE(?, halt_reason) WHERE grant_id=?",
+                     (to, reason, grant_id))
+    _audit(conn, clock, f"grant_{frm}_to_{to}", grant_id,
+           {"grant_id": grant_id, "from": frm, "to": to, "reason": reason})
+
+
+def intent_transition(conn, intent_id, frm, to, clock, reason=None, extra=None):
+    if (frm, to) not in INTENT_FLOW:
+        raise DataError(f"invalid_state_transition: auth_intent {intent_id} {frm}→{to}")
+    now = clock()
+    col = {"confirmed": "confirmed_at", "executed": "executed_at"}.get(to)
+    if col:
+        conn.execute(f"UPDATE auth_intent SET status=?, {col}=?, reject_reason=COALESCE(?, reject_reason) "
+                     "WHERE intent_id=?", (to, now, reason, intent_id))
+    else:
+        conn.execute("UPDATE auth_intent SET status=?, reject_reason=COALESCE(?, reject_reason) "
+                     "WHERE intent_id=?", (to, reason, intent_id))
+    detail = {"intent_id": intent_id, "from": frm, "to": to, "reason": reason}
+    if extra:
+        detail.update(extra)
+    _audit(conn, clock, f"intent_{frm}_to_{to}", intent_id, detail)
+
+
+def _plus_min(iso, minutes):
+    from datetime import datetime, timedelta
+    d = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    return (d + timedelta(minutes=minutes)).isoformat()
+
+
+def create_grant(conn, grant_date, profile, single_max_cents, gross_max_cents,
+                 clock, expires_at=None):
+    """新建当日授权（NONE 语义起点 → GRANTED → ACTIVE）。grant_id seq 当日 MAX+1。"""
+    seq = (conn.execute("SELECT MAX(CAST(substr(grant_id,-4) AS INTEGER)) FROM auth_grant "
+                        "WHERE grant_date=?", (grant_date,)).fetchone()[0] or 0) + 1
+    gid = f"grant-{grant_date}-{seq:04d}"
+    now = clock()
+    conn.execute(
+        "INSERT INTO auth_grant (grant_id, grant_date, profile, status, single_max_cents, "
+        "gross_max_cents, max_drawdown_pct, expires_at, created_at) "
+        "VALUES (?,?,?,?,?,?,NULL,?,?)",
+        (gid, grant_date, profile, "GRANTED", single_max_cents, gross_max_cents,
+         expires_at or f"{grant_date}T23:59:59", now))
+    _audit(conn, clock, "grant_NONE_to_GRANTED", gid,
+           {"grant_id": gid, "profile": profile, "single_max_cents": single_max_cents,
+            "gross_max_cents": gross_max_cents})
+    grant_transition(conn, gid, "GRANTED", "ACTIVE", clock)
+    return gid
+
+
+def active_grant(conn, grant_date, now):
+    """取当日 ACTIVE 授权；expires_at 过点自动置 EXPIRED（读侧惰性迁移）。"""
+    row = conn.execute("SELECT grant_id, grant_date, profile, status, single_max_cents, gross_max_cents, max_drawdown_pct, expires_at, cooldown_until, halt_reason, created_at, activated_at, halted_at FROM auth_grant WHERE grant_date=? AND status='ACTIVE' "
+                       "ORDER BY grant_id DESC LIMIT 1", (grant_date,)).fetchone()
+    if row is None:
+        return None
+    if str(row["expires_at"])[:19] < str(now)[:19]:
+        grant_transition(conn, row["grant_id"], "ACTIVE", "EXPIRED", lambda: now, "expired_at")
+        return None
+    return dict(row)
+
+
+def halt(conn, grant_id, clock, reason="manual"):
+    row = conn.execute("SELECT status FROM auth_grant WHERE grant_id=?", (grant_id,)).fetchone()
+    if row is None:
+        raise DataError(f"grant_not_found: {grant_id}")
+    if row["status"] != "ACTIVE":
+        raise DataError(f"invalid_state_transition: auth_grant {grant_id} {row['status']}→HALTED")
+    grant_transition(conn, grant_id, "ACTIVE", "HALTED", clock, reason)
+
+
+def resume(conn, grant_id, clock, yes=False):
+    """次日 + 冷却期满 + 人工 --yes 三条件；满足后新建 GRANTED 行（旧行保持 HALTED）。"""
+    if not yes:
+        raise DataError("resume_requires_yes: 复位必须显式 --yes（06 §6.3 双条件）")
+    row = conn.execute("SELECT grant_id, grant_date, profile, status, single_max_cents, gross_max_cents, max_drawdown_pct, expires_at, cooldown_until, halt_reason, created_at, activated_at, halted_at FROM auth_grant WHERE grant_id=?", (grant_id,)).fetchone()
+    if row is None or row["status"] != "HALTED":
+        raise DataError(f"resume_not_halted: {grant_id}")
+    now = clock()
+    if str(row["halted_at"])[:10] >= now[:10]:
+        raise DataError(f"halted_same_day: {grant_id} 当日不得恢复（06 C12）")
+    if row["cooldown_until"] and str(row["cooldown_until"]) > now:
+        raise DataError(f"cooldown_not_elapsed: until={row['cooldown_until']} now={now}")
+    gid = create_grant(conn, now[:10], row["profile"], row["single_max_cents"],
+                       row["gross_max_cents"], clock)
+    _audit(conn, clock, "cooled_down", gid, {"from_grant": grant_id, "new_grant": gid})
+    return gid
+
+
+# ---- 熔断评估（§5.3，触发源只用可达信号，V19） ----
+
+def exec_integrity_violation(conn, day):
+    """两个可达信号：已执行但无 place 审计；当日存在 abort_mismatch 行。"""
+    a = conn.execute(
+        "SELECT intent_id FROM auth_intent WHERE status='executed' AND substr(executed_at,1,10)=? "
+        "AND NOT EXISTS (SELECT 1 FROM exec_audit e WHERE e.intent_id=auth_intent.intent_id "
+        "AND e.action='place')", (day,)).fetchall()
+    b = conn.execute("SELECT intent_id FROM exec_audit WHERE action='abort_mismatch' "
+                     "AND substr(ts,1,10)=?", (day,)).fetchall()
+    return [r[0] for r in a] + [r[0] for r in b]
+
+
+def apply_integrity_halt(conn, day, clock):
+    v = exec_integrity_violation(conn, day)
+    if not v:
+        return None
+    g = active_grant(conn, day, clock())
+    if g is not None:
+        halt(conn, g["grant_id"], clock, reason="exec_integrity")
+    _audit(conn, clock, "circuit_breaker", day,
+           {"trigger": "exec_integrity_violation", "signals": v[:10]})
+    return v
+
+
+def risk2_streak(conn, grant_id, day, risk_cfg):
+    """同一 grant 当日按创建序尾部连续 risk2 拒绝计数（环境类不计数）。"""
+    rows = conn.execute(
+        "SELECT status, reject_reason FROM auth_intent WHERE grant_id=? AND exec_date=? "
+        "ORDER BY rowid", (grant_id, day)).fetchall()
+    streak = 0
+    for r in reversed(rows):
+        if r["status"] == "rejected" and r["reject_reason"] in _risk2_reasons():
+            streak += 1
+        else:
+            break
+    return streak
+
+
+def _risk2_reasons():
+    return ("buy_limit_up_locked", "sell_limit_down_locked", "participation_cap", "price_deviation")
+
+
+def maybe_break_risk2(conn, grant_id, day, risk_cfg, clock):
+    if grant_id is None:
+        return
+    if risk2_streak(conn, grant_id, day, risk_cfg) >= risk_cfg["risk2_streak_break"]:
+        row = conn.execute("SELECT status FROM auth_grant WHERE grant_id=?", (grant_id,)).fetchone()
+        if row and row["status"] == "ACTIVE":
+            halt(conn, grant_id, clock, reason="risk2_streak")
+
+
+def check_grant_breach(conn, grant, day, clock):
+    """Σ 当日 confirmed 买入金额 > gross_max_cents → HALTED grant_breach。"""
+    if grant is None:
+        return
+    total = conn.execute(
+        "SELECT COALESCE(SUM(json_extract(risk1_json,'$.amount_cents')), 0) FROM auth_intent "
+        "WHERE grant_id=? AND exec_date=? AND status IN ('confirmed','executed') AND side='buy'",
+        (grant["grant_id"], day)).fetchone()[0]
+    if total > grant["gross_max_cents"]:
+        halt(conn, grant["grant_id"], clock, reason="grant_breach")

@@ -1,0 +1,83 @@
+"""持仓快照加载与规范化（第4单设计 v2.4 §4.3 / V19·V20）。
+
+无账户接口期间，持仓与资金由人工确认后维护（06 §12 A2）。本模块只做
+加载 / 校验 / 规范化 / positions_hash，不做任何交易语义。
+
+错误语义（§4.3 钉死）：
+- 文件缺失 → EnvError(2) positions_missing
+- 内容非法（结构 / buy_date 晚于 as_of / qty ≤ 0 等）→ DataError(1) positions_invalid
+"""
+
+import os
+
+from core.errors import DataError, EnvError
+from core.positions_hash import positions_hash as _positions_hash
+
+
+def load_positions(path):
+    """返回规范化 dict：{as_of, capital_cents, positions:[{market,code,qty,buy_date,buy_price}], hash}。"""
+    if not os.path.isfile(path):
+        raise EnvError(f"positions_missing:{path}")
+    import yaml
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except OSError as e:
+        raise EnvError(f"positions_missing:{path} 不可读: {e}") from e
+    except (yaml.YAMLError, UnicodeDecodeError) as e:
+        raise DataError(f"positions_invalid:{path} 解析失败: {e}") from e
+    return normalize_positions(data, where=path)
+
+
+def normalize_positions(data, where=""):
+    """结构校验 + 规范化；一切内容问题 DataError(1) positions_invalid。"""
+    def bad(msg):
+        raise DataError(f"positions_invalid:{where} {msg}")
+
+    if not isinstance(data, dict):
+        bad("顶层必须为 mapping")
+    for k in ("as_of", "capital_cents", "positions"):
+        if k not in data:
+            bad(f"缺字段 {k}")
+    import datetime as _dt
+    as_of = data["as_of"]
+    if isinstance(as_of, (_dt.date, _dt.datetime)):
+        as_of = as_of.isoformat()          # YAML 裸日期解析为 date 对象，归一为串
+    if not isinstance(as_of, str) or not as_of:
+        bad(f"as_of 必须为日期串，got {as_of!r}")
+    as_of = str(as_of)[:10]
+    cap = data["capital_cents"]
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
+        bad(f"capital_cents 必须为非负整数（分），got {cap!r}")
+    rows = data["positions"]
+    if not isinstance(rows, list):
+        bad("positions 必须为列表")
+    out = []
+    seen = set()
+    for i, r in enumerate(rows):
+        if not isinstance(r, dict):
+            bad(f"positions[{i}] 必须为 mapping")
+        for k in ("market", "code", "qty", "buy_date", "buy_price"):
+            if k not in r:
+                bad(f"positions[{i}] 缺字段 {k}")
+        qty = r["qty"]
+        if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
+            bad(f"positions[{i}].qty 必须为正整数，got {qty!r}")
+        import datetime as _dt2
+        bd = r["buy_date"]
+        if isinstance(bd, (_dt2.date, _dt2.datetime)):
+            bd = bd.isoformat()
+        buy_date = str(bd)[:10]
+        if buy_date > as_of:
+            bad(f"positions[{i}].buy_date {buy_date} 晚于 as_of {as_of}")
+        price = r["buy_price"]
+        if isinstance(price, bool) or not isinstance(price, (int, float)) or price <= 0:
+            bad(f"positions[{i}].buy_price 必须为正数，got {price!r}")
+        key = (str(r["market"]), str(r["code"]))
+        if key in seen:
+            bad(f"positions[{i}] 标的重复 {key}")
+        seen.add(key)
+        out.append({"market": key[0], "code": key[1], "qty": qty,
+                    "buy_date": buy_date, "buy_price": float(price)})
+    return {"as_of": as_of, "capital_cents": cap, "positions": out,
+            "hash": _positions_hash(out)}

@@ -315,6 +315,34 @@ def test_selfcheck_s15_backtest_reader_wrap_blocked():
         assert code == 0, (code, out, err)
 
 
+
+def test_selfcheck_s12_raw_bar_persist_blocked():
+    """S12：feed/ 内 fetch 原始 bar 直接进 execute/print → exit 1；经 hash 派生 → exit 0。"""
+    bad = ("def leak(src, conn):\n    bars = src.fetch([('sh', '600000')], 'a', 'b', '1d')\n"
+           "    conn.execute('INSERT INTO t VALUES (?)', (bars,))\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        _write_tmp_file(tmp, "feed/leak.py", bad)
+        code, out, _ = _run(tmp)
+        assert code == 1 and "S12" in out, (code, out)
+    good = ("import hashlib\n\ndef ok(src, conn):\n    bars = src.fetch([('sh', '600000')], 'a', 'b', '1d')\n"
+            "    h = hashlib.sha256(repr(bars).encode()).hexdigest()\n"
+            "    conn.execute('INSERT INTO t VALUES (?)', (h,))\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        _write_tmp_file(tmp, "feed/okmod.py", good)
+        code, out, err = _run(tmp)
+        assert code == 0, (code, out, err)
+
+
+def test_selfcheck_s13_cost_rate_literal_blocked():
+    """S13：cost/ 内出现 (0,1) 浮点费率字面量 → exit 1；整型单位换算不受影响。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        _write_tmp_file(tmp, "cost/sneaky.py", "RATE = 0.0005\n")
+        code, out, _ = _run(tmp)
+        assert code == 1 and "S13" in out, (code, out)
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
