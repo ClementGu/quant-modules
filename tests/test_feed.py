@@ -86,9 +86,17 @@ def test_A24_snapshot_multi_bar_close_ts_and_degraded_seq():
                                    "B": FakeSource(provider="B", bar_ts_list=TS2)},
                         Clock(), sink, feed_name="bar_1m")
         r2.bars([("sz", "000001")], "2026-12-17T09:59", "2026-12-17T10:01", "1min")
+        # V28 双向断言：同 scope 重跑幂等 1 行；同窗异 scope（逐票）分行
+        r.bars([("sz", "000001")], "2026-12-17T09:30", "2026-12-17T09:33", "1min")
+        r3 = FeedRouter(BASE_CFG, {"A": FakeSource(provider="A", bar_ts_list=TS1),
+                                   "B": FakeSource(provider="B", bar_ts_list=TS1)},
+                        Clock(), sink, feed_name="bar_1m")
+        r3.bars([("sz", "000002")], "2026-12-17T09:30", "2026-12-17T09:33", "1min")
         con = sqlite3.connect(db)
-        rows = con.execute("SELECT bar_close_ts FROM feed_snapshot WHERE feed='bar_1m'").fetchall()
-        assert len(rows) == 2, rows          # 两个 close_ts 共存（PK 含 bar_close_ts）
+        rows = con.execute("SELECT bar_close_ts, scope_hash FROM feed_snapshot WHERE feed='bar_1m'").fetchall()
+        assert len(rows) == 3, rows          # TS1票1 / TS1票2（异 scope 分行）/ TS2；重跑未增行（幂等）
+        assert len({(x[0], x[1]) for x in rows}) == 3, rows
+        assert rows and all(x[1] and len(x[1]) == 64 for x in rows), rows  # scope_hash 全为摘要
         # degraded 事件行（两次 PRIMARY 记录）seq 递增
         deg = con.execute("SELECT seq, level FROM feed_degraded WHERE feed='bar_1m' ORDER BY seq").fetchall()
         assert [d[0] for d in deg] == list(range(1, len(deg) + 1)), deg
@@ -158,9 +166,13 @@ def test_A26_conflict_keeps_priority_min_not_average():
         assert 10.01 not in closes, "禁止取平均"
         assert "feed_conflict" in res.degraded_reasons, res.degraded_reasons
         con = sqlite3.connect(db)
-        rows = con.execute("SELECT kept_source, diff_pct, hash_a, hash_b FROM feed_conflict").fetchall()
-        assert len(rows) == 1 and rows[0][0] == "A", rows
-        assert abs(rows[0][1] - _diff_pct_mid(10.0, 10.02)) < 1e-12
+        rows = con.execute("SELECT kept_source, diff_pct, hash_a, hash_b, bar_ts FROM feed_conflict ORDER BY bar_ts").fetchall()
+        # V27：两 ts 双冲突 → 2 行（旧期望 1 行作废；同日不再互相覆盖）
+        assert len(rows) == 2 and all(x[0] == "A" for x in rows), rows
+        assert [x[4] for x in rows] == [str(x.date) for x in res.bars[:2]] or \
+            sorted(x[4] for x in rows) == sorted(str(x.date) for x in res.bars), rows
+        for x in rows:
+            assert abs(x[1] - _diff_pct_mid(10.0, 10.02)) < 1e-12
         # H1（门禁 high/security）：A 为 no_redistribute 源（BASE_CFG），hash_a/hash_b
         # 必须是 sha256 摘要而非 OHLCV 明文（§6.5 只存 hash/rows/manifest）。
         for h in (rows[0][2], rows[0][3]):
@@ -168,11 +180,10 @@ def test_A26_conflict_keeps_priority_min_not_average():
                 f"hash 列必须是 sha256 hex，got {h!r}"
             assert not h.lstrip().startswith("{"), "hash 列不得存明文 JSON bar"
         from feed.router import _bars_hash
-        # PK(feed,as_of,symbol) 同票双 bar → upsert 留最后一次写入（末根时间戳）
+        # V27 后每根 bar 独立行：hash 口径仍须与 feed_snapshot.hash 同函数
         bbars = b.fetch([("sz", "000001")], "s", "e", "1min")
-        assert rows[0][2] == _bars_hash([res.bars[-1]]), \
-            "hash_a 口径须与 feed_snapshot.hash 同函数（末根 bar 摘要）"
-        assert rows[0][3] == _bars_hash([bbars[-1]]), "hash_b 同为摘要口径，非明文"
+        assert {x[2] for x in rows} == {_bars_hash([x]) for x in res.bars}, "hash_a 摘要口径"
+        assert {x[3] for x in rows} == {_bars_hash([x]) for x in bbars}, "hash_b 摘要口径，非明文"
         con.close()
     finally:
         os.remove(db)
@@ -386,16 +397,19 @@ def test_G3_numeric_clock_full_stamp():
 
 
 def test_G5_conflict_upsert_refreshes_kept_source():
-    """门禁 #5：同键再冲突必须刷新 kept_source（旧 SET 漏列 → 行内与实际不符）。"""
+    """门禁 #5 + V27：同 bar_ts 再冲突必须全列刷新 kept_source；异 bar_ts 必须分行互不覆写。"""
     db = _mk_db()
     sink = SqliteFeedSink(db)
-    sink.write_conflict("bar_1m", "2026-12-17", "sz.000001", "A", 0.002, "h1", "h2")
-    sink.write_conflict("bar_1m", "2026-12-17", "sz.000001", "B", 0.004, "h3", "h4")
-    row = sqlite3.connect(db).execute(
-        "SELECT kept_source, diff_pct, hash_a FROM feed_conflict").fetchone()
+    sink.write_conflict("bar_1m", "2026-12-17", "sz.000001", "A", 0.002, "h1", "h2", "2026-12-17T09:31:00")
+    sink.write_conflict("bar_1m", "2026-12-17", "sz.000001", "B", 0.004, "h3", "h4", "2026-12-17T09:31:00")
+    sink.write_conflict("bar_1m", "2026-12-17", "sz.000001", "A", 0.003, "h5", "h6", "2026-12-17T09:32:00")
+    rows = sqlite3.connect(db).execute(
+        "SELECT bar_ts, kept_source, diff_pct, hash_a FROM feed_conflict ORDER BY bar_ts").fetchall()
     sink.close()
     os.remove(db)
-    assert row == ("B", 0.004, "h3"), row
+    assert len(rows) == 2, rows                      # V27：两 bar 两行（旧 PK 会合成 1 行）
+    assert rows[0] == ("2026-12-17T09:31:00", "B", 0.004, "h3"), rows[0]   # 同键全列刷新
+    assert rows[1] == ("2026-12-17T09:32:00", "A", 0.003, "h5"), rows[1]
 
 
 def test_G6_required_keys_wired_and_G7_empty_freq_rejected():
@@ -478,13 +492,25 @@ def test_G11_check_constraints_enforced():
     except sqlite3.IntegrityError:
         pass
     try:
-        con.execute("INSERT INTO feed_conflict VALUES('f','d','s','A',-0.1,'h','h')")
+        con.execute("INSERT INTO feed_conflict VALUES('f','d','s','A',-0.1,'h','h','t')")
         assert False, "负 diff_pct 应被 CHECK 拒绝"
     except sqlite3.IntegrityError:
         pass
     try:
-        con.execute("INSERT INTO feed_snapshot VALUES('f','1min','ts',NULL,'h',NULL,-1,'m',NULL,'t')")
+        con.execute("INSERT INTO feed_conflict (feed,as_of,symbol,kept_source,diff_pct,hash_a,hash_b) "
+                    "VALUES('f','d','s','A',0.1,'h','h')")
+        assert False, "缺 bar_ts（V27 NOT NULL）应被拒"
+    except sqlite3.IntegrityError:
+        pass
+    try:
+        con.execute("INSERT INTO feed_snapshot VALUES('f','1min','ts',NULL,'h',NULL,-1,'m',NULL,'t','sh')")
         assert False, "负 rows 应被 CHECK 拒绝"
+    except sqlite3.IntegrityError:
+        pass
+    try:
+        con.execute("INSERT INTO feed_snapshot (feed,freq,bar_close_ts,hash,rows,manifest_json,fetched_at) "
+                    "VALUES('f','1min','ts','h',1,'m','t')")
+        assert False, "缺 scope_hash（V28 NOT NULL）应被拒"
     except sqlite3.IntegrityError:
         pass
 
@@ -527,10 +553,13 @@ def test_G16_snapshot_upsert_refreshes_price():
     """门禁 #16：重跑同键必须刷新 unit_price/version/uri（旧保首写值）。"""
     db = _mk_db()
     sink = SqliteFeedSink(db)
-    sink.write_snapshot("bar_1m", "1min", "ts", "v1", "h1", None, 2, "{}", 0.1, "t1")
-    sink.write_snapshot("bar_1m", "1min", "ts", "v2", "h2", None, 2, "{}", 0.2, "t2")
-    row = sqlite3.connect(db).execute(
-        "SELECT version, hash, unit_price, fetched_at FROM feed_snapshot").fetchone()
+    sink.write_snapshot("bar_1m", "1min", "ts", "v1", "h1", None, 2, "{}", 0.1, "t1", "sc1")
+    sink.write_snapshot("bar_1m", "1min", "ts", "v2", "h2", None, 2, "{}", 0.2, "t2", "sc1")
+    sink.write_snapshot("bar_1m", "1min", "ts", "v3", "h9", None, 9, "{}", 0.3, "t3", "sc2")  # V28 异 scope 分行
+    con = sqlite3.connect(db)
+    assert con.execute("SELECT COUNT(*) FROM feed_snapshot").fetchone()[0] == 2, "V28 异 scope 必须分行"
+    row = con.execute(
+        "SELECT version, hash, unit_price, fetched_at FROM feed_snapshot WHERE scope_hash='sc1'").fetchone()
     sink.close()
     os.remove(db)
     assert row == ("v2", "h2", 0.2, "t2"), row

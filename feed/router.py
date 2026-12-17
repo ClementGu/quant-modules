@@ -66,6 +66,13 @@ def _bars_hash(bars):
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 
+def _scope_hash(symbols):
+    """V28：请求标的集合的规范化哈希——去重 + 字典序排序后
+    sha256(canonical_json(...))；不同调用顺序必须同哈希（幂等 upsert 前提）。"""
+    uniq = sorted({(str(m), str(c)) for (m, c) in symbols})
+    return hashlib.sha256(canonical_json([list(x) for x in uniq]).encode("utf-8")).hexdigest()
+
+
 def _as_of_of(bars, fallback):
     if bars:
         m = _DATE_PREFIX.match(str(max(str(b.date) for b in bars)))
@@ -243,7 +250,7 @@ class FeedRouter:
                     self._sink.write_conflict(
                         self.feed_name, _as_of_of([b], self._today()),
                         f"{b.market}.{b.code}", first_provider, d,
-                        _bars_hash([b]), _bars_hash([ob]),
+                        _bars_hash([b]), _bars_hash([ob]), str(b.date),
                     )
                     break
             if conflicts:
@@ -276,6 +283,7 @@ class FeedRouter:
                             "no_raw_display": bool(lic.get("no_raw_display", False))}),
             self._impl[first_provider].cost_hint().get("unit_price"),
             self._stamp_of(self._clock()),
+            _scope_hash(symbols),
         )
         return FeedResult(bars=result_bars, source=first_provider, state=state,
                           degraded_reasons=sorted(set(reasons)), snapshot_hash=snap_hash,
@@ -339,19 +347,20 @@ class SqliteFeedSink:
         self._conn.close()
 
     def write_snapshot(self, feed, freq, bar_close_ts, version, hash_, uri, rows,
-                       manifest_json, unit_price, fetched_at):
+                       manifest_json, unit_price, fetched_at, scope_hash):
         with self._conn:
             self._conn.execute(
                 "INSERT INTO feed_snapshot (feed, freq, bar_close_ts, version, hash, uri, "
-                "rows, manifest_json, unit_price, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?) "
+                "rows, manifest_json, unit_price, fetched_at, scope_hash) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?) "
                 # 门禁 #16：重跑命中同键时 version/uri/unit_price 也要刷新，
                 # 否则 failover 换源后行内单价/版本停留首写值（价不随源走）。
-                "ON CONFLICT(feed, freq, bar_close_ts) DO UPDATE SET "
+                "ON CONFLICT(feed, freq, bar_close_ts, scope_hash) DO UPDATE SET "
                 "hash=excluded.hash, rows=excluded.rows, manifest_json=excluded.manifest_json, "
                 "fetched_at=excluded.fetched_at, version=excluded.version, "
                 "uri=excluded.uri, unit_price=excluded.unit_price",
                 (feed, freq, bar_close_ts, version, hash_, uri, rows, manifest_json,
-                 unit_price, fetched_at),
+                 unit_price, fetched_at, scope_hash),
             )
 
     def write_degraded(self, feed, as_of, level, reason, from_source, to_source,
@@ -368,19 +377,20 @@ class SqliteFeedSink:
                  occurred_at, recovered_at),
             )
 
-    def write_conflict(self, feed, as_of, symbol, kept_source, diff_pct, hash_a, hash_b):
+    def write_conflict(self, feed, as_of, symbol, kept_source, diff_pct, hash_a, hash_b,
+                       bar_ts):
         with self._conn:
             self._conn.execute(
                 "INSERT INTO feed_conflict (feed, as_of, symbol, kept_source, diff_pct, "
-                "hash_a, hash_b) VALUES (?,?,?,?,?,?,?) "
+                "hash_a, hash_b, bar_ts) VALUES (?,?,?,?,?,?,?,?) "
                 # 门禁 #5：换主源后的再冲突必须同步 kept_source，否则行内
                 # kept_source 与实际保留言不一致（同键覆盖语义下必须全列自洽）。
                 # 注：同日同票多条 bar 冲突互相覆盖的根因是 PK 粒度（门禁 #12），
                 # 属设计层，已单列提请裁定。
-                "ON CONFLICT(feed, as_of, symbol) DO UPDATE SET "
+                "ON CONFLICT(feed, as_of, symbol, bar_ts) DO UPDATE SET "
                 "kept_source=excluded.kept_source, diff_pct=excluded.diff_pct, "
                 "hash_a=excluded.hash_a, hash_b=excluded.hash_b",
-                (feed, as_of, symbol, kept_source, diff_pct, hash_a, hash_b),
+                (feed, as_of, symbol, kept_source, diff_pct, hash_a, hash_b, bar_ts),
             )
 
 
