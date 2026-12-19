@@ -55,7 +55,8 @@ def _next_trading(calendar, day):
 
 
 def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
-               boards, last_closes, exec_ref_closes, bar_amounts, clock, seq_base=0):
+               boards, last_closes, exec_ref_closes, bar_amounts, clock, seq_base=0,
+               grant=None):
     """从 sig_combo 产买入意图并过闸一（§4.1 顺序）。
 
     返回 (intents, rejected)。intents 已写库（status risk_passed 或 rejected）。
@@ -102,7 +103,9 @@ def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
             reason=f"combo:{r['combo_id']}", score=float(r["score"]),
             confidence=float(r["confidence"]), ref_close=float(ref),
             lot_size=sizing.lot_size)
-        checks, rej = gate_one(it, risk_cfg, positions, last_closes, None,
+        # 门禁21#11(M11)：plan 期此前恒传 grant=None，R8（授权不得宽于硬上限）
+        # 只在 grant 创建时用近似权益查一次——这里用次日 ACTIVE 授权复查。
+        checks, rej = gate_one(it, risk_cfg, positions, last_closes, grant,
                                _day_orders(conn, exec_day, iid), boards.get(key),
                                meta_ok=key in boards, is_trading_day=exec_day > r["date"])
         it = OrderIntent(**{**it.__dict__, "risk1": {

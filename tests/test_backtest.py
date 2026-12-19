@@ -364,7 +364,9 @@ dq: {min_bars_per_day: 100}
     for text, err, key in [(good.replace("cost_profile: cost\n", ""), EnvError, "bt_config_missing:cost_profile"),
                            (good.replace("lot_size: 100", "lot_size: abc"), EnvError, "bt_config_invalid:sizing.lot_size"),
                            (good.replace("stop_loss_pct: 0.05", "stop_loss_pct: 0"), DataError, "invalid_param"),
-                           (good.replace("one_price_bar_unfillable: true", "one_price_bar_unfillable: false"), DataError, "invalid_param")]:
+                           (good.replace("one_price_bar_unfillable: true", "one_price_bar_unfillable: false"), DataError, "invalid_param"),
+                           # 门禁21#15(M15)：类型错→Env(2)，值域错→Data(1)，分型不得混
+                           (good.replace("stop_loss_pct: 0.05", 'stop_loss_pct: "5%"'), EnvError, "bt_config_invalid:exit.stop_loss_pct")]:
         try:
             load(text)
             raise AssertionError(f"应报错 {key}")
@@ -469,6 +471,29 @@ def test_cli_end_to_end(tmp):
     conn.close()
     _, _, third = go()
     check("A-9 改 1 根 bar 输出变", first != third)
+
+
+def test_H21_fallback_calendar_head():
+    """门禁21#21：跨日历起点的部分覆盖必须用 daily_dates 补 head 段，否则 listed_days 少算。"""
+    from core.backtest.engine import _FallbackCalendarReader
+
+    class _M:
+        def trading_days(self, s, e, as_of=None):
+            return ["2024-12-02", "2024-12-03"]      # 日历只覆盖尾段
+        def daily_dates(self, s, e, as_of=None):
+            return [d for d in ("2008-09-19", "2008-09-22", "2024-12-02", "2024-12-03") if s <= d <= e]
+    out = _FallbackCalendarReader(_M()).trading_days("2008-09-01", "2024-12-03")
+    assert out[:2] == ["2008-09-19", "2008-09-22"] and out[-2:] == ["2024-12-02", "2024-12-03"], out
+    # 无缺口时不重复注入
+    out2 = _FallbackCalendarReader(_M()).trading_days("2024-12-01", "2024-12-03")
+    assert out2 == ["2024-12-02", "2024-12-03"], out2
+    # 全空仍回落 daily_dates
+    class _E:
+        def trading_days(self, s, e, as_of=None):
+            return []
+        def daily_dates(self, s, e, as_of=None):
+            return ["2008-09-19"]
+    assert _FallbackCalendarReader(_E()).trading_days("2008-09-01", "2008-09-30") == ["2008-09-19"]
 
 
 def main():

@@ -147,9 +147,17 @@ class _FallbackCalendarReader:
 
     def trading_days(self, start, end, as_of=None):
         got = self._m.trading_days(start, end, as_of=as_of)
-        if got:
-            return got
-        return self._m.daily_dates(start, end, as_of=as_of)
+        if not got:
+            return self._m.daily_dates(start, end, as_of=as_of)
+        # 门禁21#21（high）：区间跨日历起点时底层返回部分列表——head 缺口必须用
+        # daily_dates 补齐（同 resolve_calendar），否则 listed_days 少算致全票 filtered_listed
+        first = str(got[0])[:10]
+        if first > str(start)[:10]:
+            head = [str(d)[:10] for d in self._m.daily_dates(str(start)[:10], _prev_day(first), as_of=as_of)
+                    if str(d)[:10] < first]
+            if head:
+                return sorted(set(head) | {str(d) for d in got})
+        return got
 
 
 def resolve_calendar(market, start, end):
@@ -171,8 +179,11 @@ def resolve_calendar(market, start, end):
 def scan_days_before(market, start, n):
     """start 之前的 n 个交易日（用于空价格扫描的回看段）；日历空时用 daily_dates。"""
     full = market.trading_days("0000-00-00", _prev_day(start))
-    if not full:
-        full = market.daily_dates(_shift(start, n * 2 + 10), _prev_day(start))
+    if len(full) < n:
+        # 门禁21#18(M18)：日历头部覆盖不足 n 天时同样并入 daily_dates，
+        # 否则回看段被截短，空价预扫描漏扫日历前的坏 bar（裸 TypeError→exit2）
+        fb = market.daily_dates(_shift(start, n * 2 + 10), _prev_day(start))
+        full = sorted({str(d) for d in full} | {str(d) for d in fb})
     return full[-n:]
 
 

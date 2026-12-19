@@ -4,14 +4,15 @@
 --   ——同日同级别可多次出现（V16，同日 COOLING→RECOVERED→COOLING 不再撞键）。
 -- feed_conflict.diff_pct 中点对称式（V17，R-5 裁定 A 案），前提见列注释（V23）。
 -- CHECK 取值约束与 contracts/analytics/field_contract.yaml 对齐（门禁 #11；同 0001/0005 惯例）。
--- V27/V28（设计 v2.4）：feed_conflict PK 加 bar_ts、feed_snapshot PK 加 scope_hash；
--- PR 未合并 → 本文件就地修订（非新开 0009），开发库旧表直接重建、无回填。
+-- V27/V28（设计 v2.4）：feed_conflict PK 加 bar_ts、feed_snapshot PK 加 scope_hash。
+-- 门禁21#7(M7)：本文件曾无条件 DROP 三表——runner 按内容哈希重放，任何后续改动
+-- 都会把「schema 已是新结构」的库的快照/降级/冲突审计历史整体清零（含从 main 7a4ccbc
+-- 建库再跑本分支的常规路径），SQL 内无法按 PRAGMA 条件建表，故撤 DROP。
+-- 代价与规程：若你的库应用过缺 V27/V28 列的中间修订，需手动一次性
+--   DROP TABLE feed_snapshot; DROP TABLE feed_degraded; DROP TABLE feed_conflict;
+--   再重跑 migrate（缺列写入已由 router 归 feed_schema_missing 诊断，不会静默）。
+-- 本文件合并后即冻结：此后任何 schema 演进一律新增 0009+，不得回改。
 BEGIN;
--- 门禁 P41：runner 按内容哈希重放本文件；仅 CREATE IF NOT EXISTS 会在旧结构库上跳过建表、
--- 留下缺 scope_hash/bar_ts 的表（写入即 no such column）。按文件头「直接重建、无回填」显式 DROP。
-DROP TABLE IF EXISTS feed_snapshot;
-DROP TABLE IF EXISTS feed_degraded;
-DROP TABLE IF EXISTS feed_conflict;
 CREATE TABLE IF NOT EXISTS feed_snapshot (
   feed          TEXT NOT NULL,
   freq          TEXT NOT NULL,

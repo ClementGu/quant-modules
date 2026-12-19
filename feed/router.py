@@ -368,11 +368,13 @@ def _sink_wrap(fn):
             raise DataError(f"feed_sink_constraint: {e}") from e
         except _sq.Error as e:
             msg = str(e).lower()
-            if "no such table" in msg:
-                raise EnvError(f"feed_schema_missing: 0008 未应用: {e}") from e
+            # 门禁21#4(L4)：旧表缺列写入选 no such column，同样归 schema 诊断；
+            # 未知 sqlite 错误按 §3.6「拿不准落 1」对齐 _wrap_sqlite 分型。
+            if "no such table" in msg or "no such column" in msg:
+                raise EnvError(f"feed_schema_missing: 0008 未应用或旧结构: {e}") from e
             if "locked" in msg or "busy" in msg:
                 raise EnvError(f"feed_db_busy: {e}") from e
-            raise EnvError(f"feed_sink_error: {e}") from e
+            raise DataError(f"feed_sink_error: {e}") from e
     inner.__name__ = fn.__name__
     return inner
 

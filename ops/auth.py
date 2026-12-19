@@ -80,10 +80,14 @@ def create_grant(conn, grant_date, profile, single_max_cents, gross_max_cents,
     """新建当日授权（NONE 语义起点 → GRANTED → ACTIVE）。grant_id seq 当日 MAX+1。"""
     # 门禁 N33：同日重复 grant 会产生双 ACTIVE（active_grant 取最大 id，旧行仍在放行）——
     # 已有未失效 ACTIVE/GRANTED 即拒绝，显式要求先 halt/expire
-    busy = conn.execute("SELECT grant_id FROM auth_grant WHERE grant_date=? AND status IN "
-                        "('ACTIVE','GRANTED') ORDER BY grant_id DESC LIMIT 1", (grant_date,)).fetchone()
+    # 门禁21#20（high）：HALTED 也在 busy 集——halt 后同日重跑 grant 不得绕过
+    # resume 的「次日+冷却+--yes」三条件静默重建 ACTIVE
+    busy = conn.execute("SELECT grant_id, status FROM auth_grant WHERE grant_date=? AND status IN "
+                        "('ACTIVE','GRANTED','HALTED') ORDER BY grant_id DESC LIMIT 1", (grant_date,)).fetchone()
     if busy is not None:
-        raise DataError(f"grant_already_active: {grant_date} 已存在有效授权 {busy['grant_id']}（先 halt 再新建）")
+        raise DataError(f"grant_already_active: {grant_date} 已存在授权 {busy['grant_id']}"
+                        f"（状态 {busy['status']}；HALTED 请走 resume——需次日+冷却已过+--yes，"
+                        "同日重建会静默重置熔断）")
     seq = (conn.execute("SELECT MAX(CAST(substr(grant_id,-4) AS INTEGER)) FROM auth_grant "
                         "WHERE grant_date=?", (grant_date,)).fetchone()[0] or 0) + 1
     gid = f"grant-{grant_date}-{seq:04d}"
@@ -172,11 +176,19 @@ def risk2_streak(conn, grant_id, day):   # 门禁 N4：risk_cfg 从未使用，�
         "ORDER BY rowid", (grant_id, day)).fetchall()
     streak = 0
     for r in reversed(rows):
-        if r["status"] == "rejected" and r["reject_reason"] in _risk2_reasons():
+        rr = r["reject_reason"]
+        if r["status"] == "rejected" and rr in _risk2_reasons():
             streak += 1
+        elif r["status"] == "rejected" and rr in _env_reasons():
+            continue   # 门禁21#13：环境类拒绝既不计数也不打断连续链（docstring 语义）
         else:
             break
     return streak
+
+
+def _env_reasons():
+    from ops.risk import GATE2_ENV_REASONS   # 惰性导入避免环
+    return set(GATE2_ENV_REASONS)
 
 
 def _risk2_reasons():

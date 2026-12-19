@@ -8,6 +8,7 @@ selfcheck S10 规定 ops/ 除 adapters/ 外不得出现 place( 调用。
 import argparse
 import json
 import os
+import sqlite3
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -73,8 +74,10 @@ def cmd_plan(args, store, clock):
         cal = sorted(set(cal + [max(sig_dates)]))
     # 门禁#7（high）：live 常态 data_as_of==信号日，as_of=None 被 reader 封顶取不到次日；
     # 次日规划是向日历问未来（非行情读数），显式传窗口终点 as_of 旁路 data_as_of 封顶。
-    ext = reader.trading_days(max(sig_dates), max(sig_dates)[:4] + "-12-31",
-                              as_of=max(sig_dates)[:4] + "-12-31")
+    # 门禁21#16(M16)：窗口截到信号当年 12-31，年末最后交易日次日落在日历里
+    # 取不到 → 全部 not_trading_day。延到次年 1-31 覆盖跨年首交易日。
+    _ny = str(int(max(sig_dates)[:4]) + 1) + "-01-31"
+    ext = reader.trading_days(max(sig_dates), _ny, as_of=_ny)
     for d in ext:
         d = str(d)[:10]
         if d not in cal:
@@ -94,29 +97,97 @@ def cmd_plan(args, store, clock):
             a = b.amount_cents if hasattr(b, "amount_cents") else b["amount_cents"]
             amounts[key] = int(a) if a is not None else 0
             closes[key] = refs[key]
+    # 门禁21#10(M10)：last_closes 此前只从信号行构建，非信号持仓在 R1/R2 里
+    # 按成本近似市值可掩盖越限——为全部持仓代码回看补收盘，缺则拒。
+    for p in positions["positions"]:
+        k = (p["market"], p["code"])
+        if k in closes:
+            continue
+        b = None
+        import datetime as _dtm
+        for back in range(15):
+            d = (_dtm.date.fromisoformat(sig_dates[-1]) - _dtm.timedelta(days=back)).isoformat()
+            b = _day_bar(reader, k[0], k[1], d)
+            if b is not None:
+                break
+        if b is None:
+            raise DataError(f"plan_no_last_close: 持仓 {k} 近15日无收盘，R1/R2 估值不可信")
+        closes[k] = float(b.close if hasattr(b, "close") else b["close"])
+    # 门禁21#11(M11)：plan 也要过 R8——载入次日 ACTIVE 授权传给 gate_one
+    _nd = next((d for d in cal if d > sig_dates[-1]), None)
+    # 用执行日业务锚点而非 wall clock（与 cmd_execute 的 ref_now 同机制），
+    # 否则日历外/历史日期规划会把有效授权懒判过期
+    plan_grant = A.active_grant(store.conn, _nd, _nd + "T00:00:00") if _nd else None
     intents, rejected = build_plan(store.conn, args.run_id, positions, risk_cfg, sizing,
-                                   cal, boards, closes, refs, amounts, clock)
+                                   cal, boards, closes, refs, amounts, clock, grant=plan_grant)
     store.conn.commit()
     return {"run_id": args.run_id, "as_of": clock()[:10], "positions_hash": positions["hash"],
             "intents": [dict(i) for i in intents], "rejected": rejected}
+
+
+def _position_closes(market_db, positions, grant_date):
+    """持仓代码 → 最近可用收盘（≤grant_date 回看 15 日）。缺收盘 = 授权估值不可信，拒。"""
+    reader = SqliteMarketReader(market_db)
+    closes = {}
+    for p in positions["positions"]:
+        b = None
+        import datetime as _dtm
+        for back in range(15):
+            d = (_dtm.date.fromisoformat(grant_date[:10]) - _dtm.timedelta(days=back)).isoformat()
+            b = _day_bar(reader, p["market"], p["code"], d)
+            if b is not None:
+                break
+        if b is None:
+            raise DataError(f"grant_no_last_close: {p['market']}.{p['code']} 近15日无收盘，无法市值估值")
+        closes[(p["market"], p["code"])] = float(b.close if hasattr(b, "close") else b["close"])
+    return closes
 
 
 def cmd_grant(args, store, clock):
     risk_cfg = load_risk(args.risk)
     if args.profile not in risk_cfg["profiles"]:
         raise DataError(f"grant_profile_unknown: {args.profile!r} 不在 risk.yaml profiles")
+    # 门禁21#6(L6)：负上限会过 R8 比较但落 CHECK/语义错乱，显式拒
+    if args.single_max_cents < 0 or args.gross_max_cents < 0:
+        raise DataError("grant_limit_negative: single/gross 上限不得为负")
+    # 门禁21#17(M17)：--expires-at 未校验即入库，纯日期串按字典序恒小于当日时间戳
+    # → 首读即被惰性判 EXPIRED 静默掉 per_order；乱串则永不过期。归一并拒非法。
+    exp = args.expires_at
+    if exp is not None:
+        import re as _re
+        if _re.fullmatch(r"\d{4}-\d{2}-\d{2}", exp):
+            exp = exp + "T23:59:59"
+        try:
+            import datetime as _d
+            _d.datetime.fromisoformat(str(exp)[:19])
+        except ValueError:
+            raise DataError(f"grant_expires_invalid: {args.expires_at!r} 非 ISO 时间/日期")
+    # 门禁21#19（high）：成本估值会放大浮亏组合的权益、架空 R8/A-19 硬上限——
+    # 有持仓必须市场估值；给了 --equity-cents 且有行情时也做交叉核验（±5%）
+    positions = None
     if args.equity_cents is not None:
         equity = int(args.equity_cents)
+        if args.market_db:
+            positions = load_positions(args.positions)
+            if positions["positions"]:
+                mk_eq = compute_equity(positions, _position_closes(args.market_db, positions, args.grant_date))
+                if mk_eq and abs(equity - mk_eq) > mk_eq * 0.05:
+                    raise DataError(f"grant_equity_mismatch: --equity-cents {equity} 与市场估值 {mk_eq} 偏差>5%")
     else:
         positions = load_positions(args.positions)
-        equity = compute_equity(positions, {})
+        if positions["positions"]:
+            if not args.market_db:
+                raise DataError("grant_needs_market: 有持仓时权益必须按市值估（--market-db 必填，成本估值会放大浮亏）")
+            equity = compute_equity(positions, _position_closes(args.market_db, positions, args.grant_date))
+        else:
+            equity = compute_equity(positions, {})
     hard_single = equity * risk_cfg["single_max_pct"]
     hard_gross = equity * risk_cfg["gross_max_pct"]
     if args.single_max_cents > hard_single or args.gross_max_cents > hard_gross:
         raise DataError(f"grant_wider_than_risk: 授权上限 ({args.single_max_cents},{args.gross_max_cents}) "
                         f"宽于风控硬上限 ({hard_single:.0f},{hard_gross:.0f})（R8/A-19）")
     gid = A.create_grant(store.conn, args.grant_date, args.profile, args.single_max_cents,
-                         args.gross_max_cents, clock, args.expires_at)
+                         args.gross_max_cents, clock, exp)
     store.conn.commit()
     return {"grant_id": gid, "status": "ACTIVE", "equity_cents": equity}
 
@@ -243,6 +314,11 @@ def cmd_execute(args, store, clock):
             store.conn.execute("UPDATE auth_intent SET grant_id=? WHERE intent_id=?",
                                (lg["grant_id"], r["intent_id"]))
             st = "confirmed"
+        if st == "confirmed" and lg is not None and not r["grant_id"]:
+            # 门禁21#14(M14)：per_order 已确认后再遇 ACTIVE 授权执行，行上 grant_id
+            # 为空 → check_grant_breach 的 gross 合计与 R13 都漏算这笔。补挂。
+            store.conn.execute("UPDATE auth_intent SET grant_id=? WHERE intent_id=?",
+                               (lg["grant_id"], r["intent_id"]))
         if st != "confirmed":
             continue
         key = (r["market"], r["code"])
@@ -255,8 +331,12 @@ def cmd_execute(args, store, clock):
         if exbar is not None:
             d = exbar if not hasattr(exbar, "keys") else dict(exbar)
             g = (lambda o, k: getattr(o, k) if hasattr(o, k) else o[k])
-            exec_bar = {"open": float(g(d, "open")), "amount_cents": int(g(d, "amount_cents") or 0),
-                        "prev_close": float(g(prev, "close")) if prev is not None else None}
+            _o, _a = g(d, "open"), g(d, "amount_cents")
+            _pc = g(prev, "close") if prev is not None else None
+            # 门禁21#12(M12)：NULL open/close 不得 float() 炸整批、NULL amount 不得
+            # 强转 0 落 participation_cap——字段缺=环境类 exec_data_unavailable。
+            if _o is not None and _a is not None and _pc is not None:
+                exec_bar = {"open": float(_o), "amount_cents": int(_a), "prev_close": float(_pc)}
         class _I:
             pass
         it = _I()
@@ -268,7 +348,8 @@ def cmd_execute(args, store, clock):
         if r["grant_id"]:
             g_row = store.conn.execute("SELECT status FROM auth_grant WHERE grant_id=?",
                                        (r["grant_id"],)).fetchone()
-            g_ok = g_row is None or g_row["status"] == "ACTIVE"
+            # 门禁21#5(L5)：悬空 grant_id 在风控闸上必须 fail-closed
+            g_ok = g_row is not None and g_row["status"] == "ACTIVE"
         checks, rej = gate_two(it, risk_cfg, exec_bar, board, is_st, rules, g_ok)
         store.conn.execute("UPDATE auth_intent SET risk2_json=? WHERE intent_id=?",
                            (canonical_json(checks), r["intent_id"]))
@@ -362,6 +443,7 @@ def main(argv=None):
     g.add_argument("--single-max-cents", type=int, required=True)
     g.add_argument("--gross-max-cents", type=int, required=True)
     g.add_argument("--expires-at")
+    g.add_argument("--market-db", default=None)
     g.add_argument("--equity-cents", type=int)
     g.add_argument("--positions", default=os.path.join(REPO, "ops", "positions.yaml"))
     g.add_argument("--risk", default=os.path.join(REPO, "ops", "risk.yaml"))
@@ -400,6 +482,15 @@ def main(argv=None):
     except QuantError as ex:
         print(json.dumps({"error": str(ex), "kind": type(ex).__name__}, ensure_ascii=False))
         return ex.code
+    except (json.JSONDecodeError, ValueError) as ex:
+        # 门禁21#6(L6)：用户输入类错误也须保持单行 JSON 契约（数据类 exit 1）
+        print(json.dumps({"error": f"ops_input_invalid: {ex}", "kind": type(ex).__name__},
+                         ensure_ascii=False))
+        return 1
+    except (sqlite3.Error, OSError) as ex:
+        print(json.dumps({"error": f"ops_env: {ex}", "kind": type(ex).__name__},
+                         ensure_ascii=False))
+        return 2
     finally:
         store.close()
 

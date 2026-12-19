@@ -142,7 +142,13 @@ def load_backtest_config(path, repo_root) -> BacktestConfig:
         if key not in exit_cfg:   # 门禁 N31：缺键 ≠ 显式 null（拼错键名不得静默关闸）
             raise _missing("exit", key)
         v = exit_cfg[key]
-        if v is not None and (isinstance(v, bool) or not isinstance(v, _NUM) or v <= 0):
+        if v is None:
+            continue
+        # 门禁21#15(M15)：类型错=配置不可读 → EnvError bt_config_invalid(2)；
+        # 仅值域 ≤0 才是数据类 invalid_param(1)。此前混分型违背本函数 docstring。
+        if isinstance(v, bool) or not isinstance(v, _NUM):
+            raise _invalid("exit", key, v)
+        if v <= 0:
             raise DataError(f"invalid_param: exit.{key} 须为正数或 null，got {v!r}")
     x_cfg = ExitConfig(hold, exit_cfg.get("stop_loss_pct"), exit_cfg.get("take_profit_pct"))
 

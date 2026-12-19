@@ -46,10 +46,11 @@ def normalize_positions(data, where=""):
         if not isinstance(v, str) or not v:
             bad(f"{what} 必须为日期串，got {v!r}")
         v = str(v)[:10]
-        try:
-            _dt.date.fromisoformat(v)   # 门禁 P21：真日期校验，杜绝 "2026-13-40"/"abc" 过字典序
-        except ValueError:
-            bad(f"{what} 非合法 ISO 日期: {v!r}")
+        from core.signal import is_valid_date
+        # 门禁21#9：3.11+ 的 fromisoformat 接受基本格式 20261217/周序数形，
+        # 非规范串会让 buy_date>as_of 的字典序比较失效——统一走 is_valid_date
+        if not is_valid_date(v):
+            bad(f"{what} 非合法 ISO 日期(YYYY-MM-DD): {v!r}")
         return v
     as_of = _iso_day(data["as_of"], "as_of")
     cap = data["capital_cents"]
@@ -78,7 +79,16 @@ def normalize_positions(data, where=""):
                 or not math.isfinite(float(price)) or price <= 0):
             # 门禁 N11：nan/inf 此前过比较后被 compute_equity 里炸裸 ValueError
             bad(f"positions[{i}].buy_price 必须为有限正数，got {price!r}")
-        key = (str(r["market"]), str(r["code"]))
+        mk, cd = r["market"], r["code"]
+        # 门禁21#8：str() 强转会把 YAML 裸 000001（解析成 int 1）静默改写进
+        # positions_hash/equity/闸门——标识符必须逐字符合法否则拒
+        from core.signal import VALID_MARKETS
+        import re as _re
+        if not isinstance(mk, str) or mk not in VALID_MARKETS:
+            bad(f"positions[{i}].market 必须为 {sorted(VALID_MARKETS)} 内字符串，got {mk!r}")
+        if not isinstance(cd, str) or not _re.fullmatch(r"\d{6}", cd):
+            bad(f"positions[{i}].code 必须为 6 位数字字符串（裸 000001 在 YAML 是 int），got {cd!r}")
+        key = (mk, cd)
         if key in seen:
             bad(f"positions[{i}] 标的重复 {key}")
         seen.add(key)

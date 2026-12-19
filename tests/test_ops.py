@@ -484,6 +484,90 @@ def test_N19_exec_audit_action_check():
         os.remove(db)
 
 
+def test_H19_grant_market_equity():
+    """门禁21#19：有持仓必须市值估值；--equity-cents 偏差>5% 拒；缺 market-db 拒。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, _ = _analytics(tmp)
+        mkt = _market(tmp)
+        pos = os.path.join(tmp, "pos.yaml")
+        with open(pos, "w", encoding="utf-8") as f:
+            f.write("as_of: 2024-01-12\ncapital_cents: 10000000000\npositions:\n"
+                    "  - {market: sh, code: '600001', qty: 100000, buy_date: 2024-01-02, buy_price: 5.0}\n")
+        rc, o = _run_cli(_base(adb) + ["grant", "--grant-date", SIG_D, "--profile", "balanced",
+                                       "--single-max-cents", "100", "--gross-max-cents", "100",
+                                       "--positions", pos])
+        assert rc == 1 and "grant_needs_market" in o["error"], (rc, o)
+        rc, o = _run_cli(_base(adb) + ["grant", "--grant-date", SIG_D, "--profile", "balanced",
+                                       "--single-max-cents", "100000000", "--gross-max-cents", "7000000000",
+                                       "--positions", pos, "--market-db", mkt])
+        assert rc == 0 and o["equity_cents"] == 10000000000 + 100000 * 10.0 * 100, o
+        st.conn.execute("DELETE FROM auth_grant"); st.conn.commit()   # 换案例，避开同日 busy 守卫
+        rc, o = _run_cli(_base(adb) + ["grant", "--grant-date", SIG_D, "--profile", "balanced",
+                                       "--single-max-cents", "100000000", "--gross-max-cents", "7000000000",
+                                       "--positions", pos, "--market-db", mkt, "--equity-cents", "20000000000"])
+        assert rc == 1 and "grant_equity_mismatch" in o["error"], (rc, o)
+        st.close()
+
+
+def test_H20_halted_grant_blocks_same_day_regrant():
+    """门禁21#20：halt 后同日重跑 grant 必须拒（含 HALTED），只能走 resume。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp)
+        rc, g = _run_cli(_base(adb) + ["grant", "--grant-date", EXEC_D, "--profile", "balanced",
+                                       "--single-max-cents", "100000000", "--gross-max-cents", "7000000000",
+                                       "--equity-cents", "10000000000"])
+        assert rc == 0, g
+        rc, h = _run_cli(_base(adb) + ["halt", "--grant-id", g["grant_id"], "--reason", "x1",
+                                       "--risk", os.path.join(ROOT, "ops", "risk.yaml")])
+        assert rc == 0, h
+        rc, o = _run_cli(_base(adb) + ["grant", "--grant-date", EXEC_D, "--profile", "balanced",
+                                       "--single-max-cents", "100000000", "--gross-max-cents", "7000000000",
+                                       "--equity-cents", "10000000000"])
+        assert rc == 1 and "grant_already_active" in o["error"] and "HALTED" in o["error"], (rc, o)
+        st.close()
+
+
+def test_M17_expires_normalized_and_rejected():
+    """门禁21#17：纯日期 expires-at 归一到 T23:59:59；非法串拒 grant_expires_invalid。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp)
+        rc, g = _run_cli(_base(adb) + ["grant", "--grant-date", EXEC_D, "--profile", "balanced",
+                                       "--single-max-cents", "100000000", "--gross-max-cents", "7000000000",
+                                       "--equity-cents", "10000000000", "--expires-at", "2099-01-01"])
+        assert rc == 0, g
+        row = st.conn.execute("SELECT expires_at FROM auth_grant").fetchone()
+        assert str(row["expires_at"])[:19] == "2099-01-01T23:59:59", dict(row)
+        rc, o = _run_cli(_base(adb) + ["grant", "--grant-date", "2030-06-06", "--profile", "balanced",
+                                       "--single-max-cents", "100000000", "--gross-max-cents", "7000000000",
+                                       "--equity-cents", "10000000000", "--expires-at", "next-tuesday"])
+        assert rc == 1 and "grant_expires_invalid" in o["error"], (rc, o)
+        st.close()
+
+
+def test_M9_positions_code_must_be_str():
+    """门禁21#8/9：YAML 裸 code 会变 int、非规范日期串破坏字典序——都必须拒。"""
+    from ops.positions import load_positions
+    with tempfile.TemporaryDirectory() as tmp:
+        p = os.path.join(tmp, "p.yaml")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("as_of: 2024-01-12\ncapital_cents: 100\npositions:\n"
+                    "  - {market: sh, code: 000001, qty: 100, buy_date: 2024-01-02, buy_price: 1.0}\n")
+        try:
+            load_positions(p)
+            raise AssertionError("裸 int code 应拒")
+        except Exception as e:
+            assert "6 位数字字符串" in str(e), e
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("as_of: 2024-01-12\ncapital_cents: 100\npositions:\n"
+                    "  - {market: sh, code: '600001', qty: 1, buy_date: 20240102, buy_price: 1.0}\n")
+        try:
+            load_positions(p)
+            raise AssertionError("基本格式日期应拒")
+        except Exception as e:
+            # 裸 20240102 被 YAML 解析成 int——先落「必须为日期串」守卫（同拒绝语义）
+            assert "非合法 ISO 日期" in str(e) or "必须为日期串" in str(e), e
+
+
 def main():
     import traceback
     tests = sorted((k, v) for k, v in globals().items() if k.startswith("test_") and callable(v))

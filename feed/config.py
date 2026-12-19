@@ -48,7 +48,7 @@ def _require_int(data, key, where, path, minimum=None):
     return v
 
 
-def _check_credential_inline(source, idx, path, where=""):
+def _check_credential_inline(source, idx, path, where="", label=None):
     """V18：任何凭据形态的键出现值本身 → feed_credential_inline。
 
     门禁 #8 两点收口：
@@ -61,11 +61,14 @@ def _check_credential_inline(source, idx, path, where=""):
         sub = f"{where}.{k}" if where else k
         if not where and k == _ALLOWED_CRED_REF:
             if not isinstance(v, str) or not v:
-                _fail(path, f"{'credential_ref' if idx < 0 else f'sources[{idx}].credential_ref'} 引用名必须为非空字符串")
+                _base = label if label is not None else ("credential_ref" if idx < 0 else f"sources[{idx}].credential_ref")
+                _fail(path, f"{_base if idx < 0 else _base + '.credential_ref'} 引用名必须为非空字符串")
             continue
         # 门禁 P39：凭据键名判定先行——非空容器（dict/list）值同样拒绝，堵住
         # `token: {value: "x"}` 递归绕过；list 元素递归扫描（headers: [{token: …}]）。
-        where_label = "文档级" if idx < 0 else f"sources[{idx}]"
+        # 门禁21#1(L1)：P40 复用本函数扫 feeds 顶层时 idx 是 feed 下标，
+        # 报 sources[i] 会把操作员指向不存在的位置——由调用方显式给 label。
+        where_label = "文档级" if idx < 0 else (label or f"sources[{idx}]")
         if _CRED_KEY_RE.search(str(k)):
             empty = (v is None or v is False or v == ""
                      or (isinstance(v, (dict, list, tuple)) and len(v) == 0))
@@ -76,12 +79,12 @@ def _check_credential_inline(source, idx, path, where=""):
                 )
             continue
         if isinstance(v, dict):
-            _check_credential_inline(v, idx, path, where=sub)
+            _check_credential_inline(v, idx, path, where=sub, label=label)
             continue
         if isinstance(v, (list, tuple)):
             for i2, item in enumerate(v):
                 if isinstance(item, dict):
-                    _check_credential_inline(item, idx, path, where=f"{sub}[{i2}]")
+                    _check_credential_inline(item, idx, path, where=f"{sub}[{i2}]", label=label)
 
 
 def _validate_source(source, idx, path):
@@ -180,7 +183,8 @@ def load_config(path):
     # 门禁 P40：V18 扫描范围扩到文档级——顶层与 feeds[i]（sources 之外）的凭据键同拦
     _check_credential_inline({k: v for k, v in data.items() if k != "feeds"}, -1, path)
     for i, feed in enumerate(feeds):
-        _check_credential_inline({k: v for k, v in feed.items() if k != "sources"}, i, path)
+        _check_credential_inline({k: v for k, v in feed.items() if k != "sources"}, i, path,
+                                 label=f"feeds[{i}]")
 
     degrade = data.get("degrade")
     if not isinstance(degrade, dict):

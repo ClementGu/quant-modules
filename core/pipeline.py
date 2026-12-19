@@ -84,7 +84,9 @@ class TradingDaysCache:
 
     def trading_days(self, start, end, as_of=None):
         if self._days is None:
-            self._days = list(self._market.trading_days("0000-00-00", "9999-99-99", as_of=None))
+            # 门禁21#3(L3)：as_of=None 被 data_as_of 封顶，as_of>data_as_of 的
+            # 调用方拿到的天数比直连 reader 少——快照必须无帽取全日历再切片。
+            self._days = list(self._market.trading_days("0000-00-00", "9999-99-99", as_of="9999-12-31"))
         cap = as_of if as_of is not None else self._market.data_as_of
         return [d for d in self._days if start <= d <= end and d <= cap]
 
@@ -239,8 +241,10 @@ def generate_day(market, date, as_of, cfg: PipelineConfig, selector_result,
         for s in raw_sources:
             by_key.setdefault((s.market, s.code, s.date), []).append(s)
 
-        gate_blocked = bool(gate_cfg) and phase not in gate_cfg.get("allow", [])
-        combo_gate_allow.append(list(gate_cfg["allow"]) if gate_cfg else None)
+        # 门禁21#2(L2)：truthiness 判定让 `gate: {}` 视作无闸（fail-open）——
+        # 靠 run_combo 先抛才没出事，重排即炸。统一 is not None（结构合法≠真值）。
+        gate_blocked = gate_cfg is not None and phase not in gate_cfg.get("allow", [])
+        combo_gate_allow.append(list(gate_cfg["allow"]) if gate_cfg is not None else None)
         for s in combo_signals:
             row_hash = compute_combo_inputs_hash(
                 selector_result.rules_hash, selector_result.pool_hash,
