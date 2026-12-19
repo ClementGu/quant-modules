@@ -71,6 +71,8 @@ def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
     if not rows:
         raise DataError(f"run_not_found 或该 run 无 long 组合行: run_id={run_id}")
     intents, rejected = [], []
+    # 门禁 N14：equity 是循环不变量，提出逐行重算
+    eq_all = _equity(positions, last_closes)
     for i, r in enumerate(rows):
         key = (r["market"], r["code"])
         ref = exec_ref_closes.get(key)
@@ -78,8 +80,8 @@ def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
             rejected.append({"market": r["market"], "code": r["code"], "stage": "plan",
                              "reason": "no_signal_day_close"})
             continue
-        qty = order_qty(sizing, positions["capital_cents"],
-                        _equity(positions, last_closes), ref, bar_amounts.get(key) or 0)
+        qty = order_qty(sizing, positions["capital_cents"], eq_all, ref,
+                        bar_amounts.get(key) or 0)
         if qty <= 0:
             rejected.append({"market": r["market"], "code": r["code"], "stage": "plan",
                              "reason": "insufficient_size"})
@@ -105,7 +107,7 @@ def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
                                meta_ok=key in boards, is_trading_day=exec_day > r["date"])
         it = OrderIntent(**{**it.__dict__, "risk1": {
             "positions_hash": positions["hash"],
-            "equity_cents": _equity(positions, last_closes),
+            "equity_cents": eq_all,
             "amount_cents": int(round(it.qty * it.ref_close * 100)),
             "ref_close": it.ref_close, "checks": checks}})
         status = "rejected" if rej else "risk_passed"
@@ -118,6 +120,11 @@ def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
                              "reason": persisted["reject_reason"] or rej})
         elif eff in ("risk_passed", "waiting_confirm", "confirmed", "executed"):
             intents.append(persisted)
+        else:
+            # 门禁 N12：expired/intent 等中间/终态不再两头不落——归入 rejected 供调用方感知
+            rejected.append({"intent_id": it.intent_id, "market": it.market,
+                             "code": it.code, "stage": "replan",
+                             "reason": persisted["reject_reason"] or f"stale_status_{eff}"})
     return intents, rejected
 
 
@@ -128,30 +135,41 @@ def manual_sell_intent(conn, market, code, qty, exec_date, expire_date, position
     ls = lot_size or sizing.lot_size
     sig_id = f"manual|{exec_date}|{market}|{code}"
     iid = make_intent_id("manual", sig_id, exec_date, 0, qty)
-    it = OrderIntent(intent_id=iid, run_id="manual", signal_id=sig_id, combo_id=None,
-                     market=market, code=code, side="sell", qty=int(qty),
-                     order_type="market", limit_price=None, band=(),
-                     signal_date=exec_date, exec_date=exec_date, expire_date=expire_date,
-                     reason="manual", score=1.0, confidence=1.0,
-                     ref_close=float(last_closes.get((market, code), 0.0)), lot_size=ls)
-    it = OrderIntent(**{**it.__dict__, "risk1": {
-        "positions_hash": positions["hash"],
-        "equity_cents": _equity(positions, last_closes),
-        "amount_cents": int(round(it.qty * it.ref_close * 100)),
-        "ref_close": it.ref_close, "checks": {}}})
-    if last_closes.get((market, code)) is None:
-        # 门禁 P37：缺参考价不再静默 0.0（R 系恒过 + 下游 inf 偏差误计熔断），显式作废
+    # 门禁 N34：缺参考价守卫前移到构造之前（0.0 不再进 float() 假通过）
+    ref = last_closes.get((market, code))
+    if ref is None:
+        # 门禁 P37/N34：缺参考价显式作废（与 build_plan no_signal_day_close 同规）
+        it = OrderIntent(intent_id=iid, run_id="manual", signal_id=sig_id, combo_id=None,
+                         market=market, code=code, side="sell", qty=int(qty),
+                         order_type="market", limit_price=None, band=(),
+                         signal_date=exec_date, exec_date=exec_date, expire_date=expire_date,
+                         reason="manual", score=1.0, confidence=1.0,
+                         ref_close=0.0, lot_size=ls)
         it = OrderIntent(**{**it.__dict__, "risk1": {
             "positions_hash": positions["hash"], "equity_cents": _equity(positions, last_closes),
             "amount_cents": 0, "ref_close": None, "checks": {}}})
         _upsert_intent(conn, it, "rejected", "manual_no_last_close", clock)
         return it, "manual_no_last_close"
+    it = OrderIntent(intent_id=iid, run_id="manual", signal_id=sig_id, combo_id=None,
+                     market=market, code=code, side="sell", qty=int(qty),
+                     order_type="market", limit_price=None, band=(),
+                     signal_date=exec_date, exec_date=exec_date, expire_date=expire_date,
+                     reason="manual", score=1.0, confidence=1.0,
+                     ref_close=float(ref), lot_size=ls)
+    it = OrderIntent(**{**it.__dict__, "risk1": {
+        "positions_hash": positions["hash"],
+        "equity_cents": _equity(positions, last_closes),
+        "amount_cents": int(round(it.qty * it.ref_close * 100)),
+        "ref_close": it.ref_close, "checks": {}}})
     checks, rej = gate_one(it, risk_cfg, positions, last_closes, None,
                            _day_orders(conn, exec_date, iid), boards.get((market, code)),
                            meta_ok=(market, code) in boards, is_trading_day=True)
     it = OrderIntent(**{**it.__dict__, "risk1": {**it.risk1, "checks": checks}})
-    _upsert_intent(conn, it, "rejected" if rej else "risk_passed", rej, clock)
-    return it, rej
+    persisted = _upsert_intent(conn, it, "rejected" if rej else "risk_passed", rej, clock)
+    # 门禁 N30：返回值以持久化行实况为准（重复发起不报与 DB 矛盾的状态）
+    if persisted["status"] == "rejected":
+        return it, persisted["reject_reason"] or rej
+    return it, None
 
 
 def _idx(cal, d):
@@ -172,13 +190,18 @@ def _day_orders(conn, day, exclude_id=None):
                         "('rejected','expired')", (day,)).fetchone()[0]
 
 
+_AI_COLS = ("intent_id, run_id, grant_id, market, code, side, qty, order_type, limit_price, "
+            "signal_date, exec_date, expire_date, status, reject_reason, risk1_json, risk2_json, "
+            "created_at, confirmed_at, expires_at, executed_at")
+
+
 def _upsert_intent(conn, it, status, rej, clock):
     """A-20 幂等：intent_id 已存在 → 原样返回既有行（不更新、不新增）。"""
     now = clock()
-    cur = conn.execute("SELECT intent_id, status FROM auth_intent WHERE intent_id=?",
+    # 门禁 N13：单次全行 SELECT 兼作存在性探测；列清单常量化不再双份内联
+    row = conn.execute(f"SELECT {_AI_COLS} FROM auth_intent WHERE intent_id=?",
                        (it.intent_id,)).fetchone()
-    if cur is not None:
-        row = conn.execute("SELECT intent_id, run_id, grant_id, market, code, side, qty, order_type, limit_price, signal_date, exec_date, expire_date, status, reject_reason, risk1_json, risk2_json, created_at, confirmed_at, expires_at, executed_at FROM auth_intent WHERE intent_id=?", (it.intent_id,)).fetchone()
+    if row is not None:
         return dict(row)
     conn.execute(
         "INSERT INTO auth_intent (intent_id, run_id, grant_id, market, code, side, qty, "

@@ -61,16 +61,17 @@ def _check_credential_inline(source, idx, path, where=""):
         sub = f"{where}.{k}" if where else k
         if not where and k == _ALLOWED_CRED_REF:
             if not isinstance(v, str) or not v:
-                _fail(path, f"sources[{idx}].credential_ref 引用名必须为非空字符串")
+                _fail(path, f"{'credential_ref' if idx < 0 else f'sources[{idx}].credential_ref'} 引用名必须为非空字符串")
             continue
         # 门禁 P39：凭据键名判定先行——非空容器（dict/list）值同样拒绝，堵住
         # `token: {value: "x"}` 递归绕过；list 元素递归扫描（headers: [{token: …}]）。
+        where_label = "文档级" if idx < 0 else f"sources[{idx}]"
         if _CRED_KEY_RE.search(str(k)):
             empty = (v is None or v is False or v == ""
                      or (isinstance(v, (dict, list, tuple)) and len(v) == 0))
             if not empty:
                 raise EnvError(
-                    f"feed_credential_inline: sources[{idx}] 键 {sub!r} 疑似凭据值直接入库，"
+                    f"feed_credential_inline: {where_label} 键 {sub!r} 疑似凭据值直接入库，"
                     "只允许 credential_ref 引用（凭据经环境变量/SecretRef 运行时获取）"
                 )
             continue

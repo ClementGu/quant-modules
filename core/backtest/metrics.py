@@ -96,8 +96,9 @@ def compute_metrics(days, trades, capital_initial_cents, cost_complete):
         "max_dd_end": dd[0] if dd else None,
         "sharpe_daily": round(mean_r / std_r * math.sqrt(252), 4) if std_r else None,
         "win_rate": round(len(wins) / len(pnl), 4) if pnl else None,
-        "avg_win_pct": round(_mean([p[2] for p in wins]), 4) if wins else None,
-        "avg_loss_pct": round(_mean([p[2] for p in losses]), 4) if losses else None,
+        # 门禁 N36：列名 *_pct 统一百分数口径（其余 *_pct 均已 ×100）
+        "avg_win_pct": round(_mean([p[2] for p in wins]) * 100, 4) if wins else None,
+        "avg_loss_pct": round(_mean([p[2] for p in losses]) * 100, 4) if losses else None,
         "profit_factor": round(sum_win / abs(sum_loss), 4) if sum_loss else None,
         "avg_hold_days": round(_mean([p[1] for p in pnl]), 4) if pnl else None,
         "turnover_total": round(sum(t.amount_cents for t in filled) / capital_initial_cents, 4),

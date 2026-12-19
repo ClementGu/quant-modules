@@ -339,6 +339,7 @@ class AnalyticsStore:
         run: bt_run 各列的 dict；days / trades: 引擎产出的行对象；metric: compute_metrics 的 dict（不含 bt_id）。
         """
         bt_id = run["bt_id"]
+        days = list(days)   # 门禁 N2：校验循环 + executemany 双消费，生成器入参会静默蒸发
         # 门禁 P29：bt_run/bt_day 的 degraded_reasons_json 与 sig 路径同规（C-v3.2-10），
         # 进事务前校验，非法不再可能落库。
         self._validate_degraded_reasons_json(run["degraded_reasons_json"])

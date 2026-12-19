@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS exec_audit (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   intent_id    TEXT NOT NULL,
   adapter      TEXT NOT NULL,
-  action       TEXT NOT NULL,                     -- place | query | cancel | abort_mismatch
+  action       TEXT NOT NULL CHECK (action IN ('place','query','cancel','abort_mismatch')),
+                                               -- 门禁 N19：契约 enum 落 CHECK（同族一致）
   before_hash  TEXT,                              -- UI 适配器截图 sha256；dry_run 为 NULL
   after_hash   TEXT,
   detail_json  TEXT,

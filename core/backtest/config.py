@@ -102,7 +102,10 @@ def load_backtest_config(path, repo_root) -> BacktestConfig:
             raise _missing("", k)
 
     name = _require(data, "name", str)
-    _require(data, "version", int)
+    # 门禁 N15：version 值不再被丢弃——未知版本按当前 schema 解读是静默猜测
+    ver = _require(data, "version", int)
+    if isinstance(ver, bool) or ver != 1:
+        raise _invalid("", "version", ver)
     combo_id = _require(data, "combo_id", str)
     selector_config = _rel_path(repo_root, _require(data, "selector_config", str), "selector_config")
     capital = _positive_int(data, "capital_initial_cents")
@@ -136,7 +139,9 @@ def load_backtest_config(path, repo_root) -> BacktestConfig:
     exit_cfg = _require(data, "exit", Mapping)
     hold = _positive_int(exit_cfg, "hold_days_max", "exit")
     for key in ("stop_loss_pct", "take_profit_pct"):
-        v = exit_cfg.get(key)
+        if key not in exit_cfg:   # 门禁 N31：缺键 ≠ 显式 null（拼错键名不得静默关闸）
+            raise _missing("exit", key)
+        v = exit_cfg[key]
         if v is not None and (isinstance(v, bool) or not isinstance(v, _NUM) or v <= 0):
             raise DataError(f"invalid_param: exit.{key} 须为正数或 null，got {v!r}")
     x_cfg = ExitConfig(hold, exit_cfg.get("stop_loss_pct"), exit_cfg.get("take_profit_pct"))

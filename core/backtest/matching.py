@@ -15,9 +15,6 @@ REJECT_BELOW_MIN_LOT = "below_min_lot"
 REJECT_BOARD = "board_not_supported"
 
 
-def round_price(value, digits=2):
-    """价格四舍五入（.5 进位），避免银行家舍入；默认到分。"""
-    return float(Decimal(str(value)).quantize(Decimal(10) ** -digits, rounding=ROUND_HALF_UP))
 
 
 def amount_cents(qty, price) -> int:

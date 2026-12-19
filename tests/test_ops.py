@@ -429,6 +429,61 @@ def test_gate_H8_confirm_window_anchored_at_waiting_entry():
         st.close()
 
 
+def test_H2_halted_grant_rejects_remaining():
+    """门禁 H2：当日授权已 HALTED 时，执行不再降级 per_order，一律 rejected(circuit_breaker_halted) 并记 grant_id。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp)
+        mkt = _market(tmp)
+        rc, g = _run_cli(_base(adb) + ["grant", "--grant-date", EXEC_D, "--profile", "balanced",
+                                       "--single-max-cents", "100000000", "--gross-max-cents", "7900000000",
+                                       "--equity-cents", "10000000000"])
+        _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos, "--market-db", mkt])
+        rc, h = _run_cli(_base(adb) + ["halt", "--grant-id", g["grant_id"], "--reason", "manual_x",
+                                       "--risk", os.path.join(ROOT, "ops", "risk.yaml")])
+        assert rc == 0 and h["reason"] == "manual_x", h   # 顺带验 N45 reason 透传
+        rc, out = _run_cli(_base(adb) + ["execute", "--exec-date", EXEC_D,
+                                        "--positions", pos, "--market-db", mkt,
+                                        "--limit-rules", _rules_file(tmp)])
+        assert rc == 0 and out["executed"] == [], out
+        rows = st.conn.execute("SELECT status, reject_reason, grant_id FROM auth_intent").fetchall()
+        assert all(r["status"] == "rejected" and r["reject_reason"] == "circuit_breaker_halted"
+                   and r["grant_id"] == g["grant_id"] for r in rows), [dict(r) for r in rows]
+        st.close()
+
+
+def test_N33_double_grant_rejected():
+    """门禁 N33：同日重复 grant → exit1 grant_already_active（防双 ACTIVE 放行）。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp)
+        a1 = _run_cli(_base(adb) + ["grant", "--grant-date", EXEC_D, "--profile", "balanced",
+                                    "--single-max-cents", "1000000", "--gross-max-cents", "7000000000",
+                                    "--equity-cents", "10000000000"])
+        assert a1[0] == 0, a1
+        rc, o = _run_cli(_base(adb) + ["grant", "--grant-date", EXEC_D, "--profile", "balanced",
+                                       "--single-max-cents", "1000000", "--gross-max-cents", "7000000000",
+                                       "--equity-cents", "10000000000"])
+        assert rc == 1 and "grant_already_active" in o["error"], (rc, o)
+        st.close()
+
+
+def test_N19_exec_audit_action_check():
+    """门禁 N19：exec_audit.action CHECK 枚举生效，非法值拒。"""
+    import sqlite3 as _s3
+    db = _mk_db()
+    try:
+        st = _s3.connect(db)
+        st.executescript(open(os.path.join(ROOT, "migrations", "0007_ops_auth.sql"),
+                              encoding="utf-8").read())
+        try:
+            st.execute("INSERT INTO exec_audit (intent_id, adapter, action, ts) VALUES('i','a','hack','t')")
+            assert False, "非法 action 应被 CHECK 拒绝"
+        except _s3.IntegrityError:
+            pass
+        st.close()
+    finally:
+        os.remove(db)
+
+
 def main():
     import traceback
     tests = sorted((k, v) for k, v in globals().items() if k.startswith("test_") and callable(v))

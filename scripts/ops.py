@@ -19,7 +19,7 @@ from core.signal import canonical_json  # noqa: E402
 from ops import auth as A  # noqa: E402
 from ops.plan import build_plan  # noqa: E402   # 门禁 P8：manual_sell_intent 未接线 CLI，不静默导入
 from ops.positions import load_positions  # noqa: E402
-from ops.risk import compute_equity, gate_two, load_risk  # noqa: E402
+from ops.risk import GATE2_ENV_REASONS, compute_equity, gate_two, load_risk  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -176,7 +176,7 @@ def cmd_execute(args, store, clock):
     rows = store.conn.execute(
         "SELECT intent_id, run_id, grant_id, market, code, side, qty, order_type, limit_price, signal_date, exec_date, expire_date, status, reject_reason, risk1_json, risk2_json, created_at, confirmed_at, expires_at, executed_at FROM auth_intent WHERE exec_date=? AND status IN ('risk_passed','waiting_confirm','confirmed') "
         "ORDER BY rowid", (day,)).fetchall()
-    if ids:
+    if ids is not None:   # 门禁 N5：显式空 plan = 处理 0 条，不是全量
         want = set(ids)
         rows = [r for r in rows if r["intent_id"] in want]
     for r in rows:
@@ -200,6 +200,18 @@ def cmd_execute(args, store, clock):
         # 人工闸判定实时取授权（循环内熔断即时生效，不留用循环前的旧 grant）
         lg = A.active_grant(store.conn, day, ref_now)
         if lg is None:
+            # 门禁 H2：区分「无授权」与「授权已 HALTED」——后者剩余 pending 意图一律
+            # rejected(circuit_breaker_halted) 并补记 grant_id，不得降级回 per_order 排队
+            halted_g = store.conn.execute(
+                "SELECT grant_id FROM auth_grant WHERE grant_date=? AND status='HALTED' "
+                "ORDER BY grant_id DESC LIMIT 1", (day,)).fetchone()
+            if halted_g is not None:
+                store.conn.execute("UPDATE auth_intent SET grant_id=? WHERE intent_id=?",
+                                   (halted_g["grant_id"], r["intent_id"]))
+                A.intent_transition(store.conn, r["intent_id"], st, "rejected", lambda: ref_now,
+                                    "circuit_breaker_halted")
+                out_rej.append({"intent_id": r["intent_id"], "reason": "circuit_breaker_halted"})
+                continue
             # per_order 默认档：risk_passed → waiting_confirm（expires=created+window）
             if st == "risk_passed":
                 A.intent_transition(store.conn, r["intent_id"], "risk_passed", "waiting_confirm", lambda: ref_now)
@@ -209,10 +221,18 @@ def cmd_execute(args, store, clock):
                                    (_plus(ref_now, risk_cfg["confirm_window_s"]), r["intent_id"]))
                 st = "waiting_confirm"
             if st == "waiting_confirm":
-                if _expired(store.conn, r["intent_id"], ref_now, risk_cfg["confirm_window_s"]):
+                if _expired(store.conn, r["intent_id"], ref_now):
                     continue  # 超时者由末尾 sweep 统一置 expired（A-18），本轮不处理
                 out_rej.append({"intent_id": r["intent_id"], "reason": "waiting_confirm"})
                 continue
+        elif st == "waiting_confirm" and lg is not None:
+            # 门禁 N26：早前 per_order 遗留的 waiting_confirm，本轮已有 ACTIVE 授权——
+            # waiting_confirm→confirmed 放行，不再滞留死区
+            A.intent_transition(store.conn, r["intent_id"], "waiting_confirm", "confirmed",
+                                lambda: ref_now, "daily_grant")
+            store.conn.execute("UPDATE auth_intent SET grant_id=? WHERE intent_id=?",
+                               (lg["grant_id"], r["intent_id"]))
+            st = "confirmed"
         elif st == "risk_passed":
             # daily_grant 放行过人工闸：走完整迁移链 risk_passed→waiting_confirm→confirmed
             # （06 §6.1 人工闸解除=授权覆盖，状态机不留跳跃边）
@@ -254,13 +274,13 @@ def cmd_execute(args, store, clock):
                            (canonical_json(checks), r["intent_id"]))
         if rej:
             A.intent_transition(store.conn, r["intent_id"], "confirmed", "rejected", lambda: ref_now, rej)
-            if rej != "exec_data_unavailable":
+            if rej not in GATE2_ENV_REASONS:   # 门禁 N10：集合单一来源
                 A.maybe_break_risk2(store.conn, r["grant_id"] or (grant or {}).get("grant_id"),
                                 day, risk_cfg, lambda: ref_now)
             out_rej.append({"intent_id": r["intent_id"], "reason": rej})
             continue
         try:
-            ack = adapter.place(dict(r), clock)
+            ack = adapter.place(dict(r), lambda: ref_now)   # 门禁 N32：回放日审计 ts 用业务基准
         except Exception as e:  # 适配器异常 → abort_mismatch + rejected，绝不重试（§8）
             store.conn.execute(
                 "INSERT INTO exec_audit (intent_id, adapter, action, detail_json, ts) VALUES (?,?,?,?,?)",
@@ -272,7 +292,8 @@ def cmd_execute(args, store, clock):
             continue
         A.intent_transition(store.conn, r["intent_id"], "confirmed", "executed", lambda: ref_now)
         out_exec.append({"intent_id": r["intent_id"], "ack": ack.raw})
-        A.check_grant_breach(store.conn, A.active_grant(store.conn, day, ref_now), day, lambda: ref_now)
+        A.check_grant_breach(store.conn, A.active_grant(store.conn, day, ref_now), day,
+                             lambda: ref_now, cooldown_min=int(risk_cfg["cooldown_min"]))
     # 门禁 P31：超时清扫走 intent_transition 逐行迁移——raw UPDATE 绕过状态机校验
     # 且不写 audit_log，违反「状态迁移全部留痕」（ops/auth 文档不变量）。
     stale = store.conn.execute(
@@ -317,7 +338,7 @@ def _plus(iso, seconds):
     return (datetime.fromisoformat(str(iso)) + timedelta(seconds=seconds)).isoformat(timespec="seconds")
 
 
-def _expired(conn, intent_id, now, window_s):
+def _expired(conn, intent_id, now):   # 门禁 N6：window_s 死参删
     # 门禁#8：判据改为进入 waiting_confirm 时写入的 expires_at（锚点见 cmd_execute）
     row = conn.execute("SELECT expires_at FROM auth_intent WHERE intent_id=?", (intent_id,)).fetchone()
     return str(row["expires_at"])[:19] < str(now)[:19]

@@ -73,8 +73,11 @@ def normalize_positions(data, where=""):
         if buy_date > as_of:
             bad(f"positions[{i}].buy_date {buy_date} 晚于 as_of {as_of}")
         price = r["buy_price"]
-        if isinstance(price, bool) or not isinstance(price, (int, float)) or price <= 0:
-            bad(f"positions[{i}].buy_price 必须为正数，got {price!r}")
+        import math
+        if (isinstance(price, bool) or not isinstance(price, (int, float))
+                or not math.isfinite(float(price)) or price <= 0):
+            # 门禁 N11：nan/inf 此前过比较后被 compute_equity 里炸裸 ValueError
+            bad(f"positions[{i}].buy_price 必须为有限正数，got {price!r}")
         key = (str(r["market"]), str(r["code"]))
         if key in seen:
             bad(f"positions[{i}] 标的重复 {key}")

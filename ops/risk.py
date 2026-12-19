@@ -7,7 +7,7 @@
 
 import os
 
-from core.errors import DataError, EnvError
+from core.errors import EnvError  # 门禁 N9：死导入删
 from core.limit_rules import resolve_limit_pct
 
 _NUM = (int, float)
@@ -33,10 +33,12 @@ def load_risk(path):
         raise EnvError(f"risk_config_invalid:{path} 读取/解析失败: {type(e).__name__}: {e}") from e
     if not isinstance(data, dict):
         raise EnvError(f"risk_config_invalid:{path} 顶层必须为 mapping")
+    import math
     for k, (lo, hi) in _RISK_REQUIRED.items():
         v = data.get(k)
-        if isinstance(v, bool) or not isinstance(v, _NUM):
-            raise EnvError(f"risk_config_invalid:{path} {k} 必须为数值，got {v!r}")
+        if isinstance(v, bool) or not isinstance(v, _NUM) or not math.isfinite(float(v)):
+            # 门禁 N8：nan/inf 与任何比较恒 False，此前全部静默过闸
+            raise EnvError(f"risk_config_invalid:{path} {k} 必须为有限数值，got {v!r}")
         if lo is not None and v < lo:
             raise EnvError(f"risk_config_invalid:{path} {k} 必须 >= {lo}，got {v!r}")
         if hi is not None and v >= hi:
@@ -69,7 +71,9 @@ def gate_one(intent, risk_cfg, positions, last_closes, grant, day_orders,
     equity = compute_equity(positions, last_closes)
     amount = int(round(intent.qty * intent.ref_close * 100))
 
-    _last = lambda p: float(last_closes.get((p["market"], p["code"]), p["buy_price"]))
+    def _last(p):   # 门禁 N20：键存在但值 None 时 .get 默认值不生效，float(None) 崩
+        v = last_closes.get((p["market"], p["code"]))
+        return float(v if v is not None else p["buy_price"])
     held_qty = sum(p["qty"] for p in positions["positions"]
                    if (p["market"], p["code"]) == (intent.market, intent.code))
     # 门禁#2（high）：卖出必须先约束 ≤ 持仓、再按「减仓后」口径过 R1/R2——
@@ -86,6 +90,8 @@ def gate_one(intent, risk_cfg, positions, last_closes, grant, day_orders,
     else:
         held -= min(amount, held)
         gross -= min(amount, gross)
+    # 门禁 N29：held/gross 为浮点累加、amount 为 int——统一到整数分再比较
+    held, gross = int(round(held)), int(round(gross))
     checks["R1"] = "pass" if held <= equity * risk_cfg["single_max_pct"] else "fail"
     # R2 总持仓市值（卖出为减）
     checks["R2"] = "pass" if gross <= equity * risk_cfg["gross_max_pct"] else "fail"
@@ -140,6 +146,10 @@ def gate_two(intent, risk_cfg, exec_bar, board, is_st, limit_rules, grant_active
     if not grant_active:
         return {"R13": "fail"}, "circuit_breaker_halted"
     checks["R13"] = "pass"
+    if not board:
+        # 门禁 N35：执行时 meta 缺失 board 不得让 resolve_limit_pct 抛 DataError 逃出，
+        # 按 R4 同因拒绝（板别未知即不可成交判定）
+        return {"R13": "pass", "R4": "fail"}, "board_not_supported"
     if exec_bar is None or exec_bar.get("open") is None or exec_bar.get("amount_cents") is None \
             or exec_bar.get("prev_close") is None:
         # fail-closed（A-23）：Feed DEGRADED 且无当日日线 → 拒绝，不退回旧数据

@@ -78,6 +78,12 @@ def _plus_min(iso, minutes):
 def create_grant(conn, grant_date, profile, single_max_cents, gross_max_cents,
                  clock, expires_at=None):
     """新建当日授权（NONE 语义起点 → GRANTED → ACTIVE）。grant_id seq 当日 MAX+1。"""
+    # 门禁 N33：同日重复 grant 会产生双 ACTIVE（active_grant 取最大 id，旧行仍在放行）——
+    # 已有未失效 ACTIVE/GRANTED 即拒绝，显式要求先 halt/expire
+    busy = conn.execute("SELECT grant_id FROM auth_grant WHERE grant_date=? AND status IN "
+                        "('ACTIVE','GRANTED') ORDER BY grant_id DESC LIMIT 1", (grant_date,)).fetchone()
+    if busy is not None:
+        raise DataError(f"grant_already_active: {grant_date} 已存在有效授权 {busy['grant_id']}（先 halt 再新建）")
     seq = (conn.execute("SELECT MAX(CAST(substr(grant_id,-4) AS INTEGER)) FROM auth_grant "
                         "WHERE grant_date=?", (grant_date,)).fetchone()[0] or 0) + 1
     gid = f"grant-{grant_date}-{seq:04d}"
@@ -159,7 +165,7 @@ def apply_integrity_halt(conn, day, clock, cooldown_min=30):
     return v
 
 
-def risk2_streak(conn, grant_id, day, risk_cfg):
+def risk2_streak(conn, grant_id, day):   # 门禁 N4：risk_cfg 从未使用，删死参
     """同一 grant 当日按创建序尾部连续 risk2 拒绝计数（环境类不计数）。"""
     rows = conn.execute(
         "SELECT status, reject_reason FROM auth_intent WHERE grant_id=? AND exec_date=? "
@@ -182,13 +188,15 @@ def _risk2_reasons():
 def maybe_break_risk2(conn, grant_id, day, risk_cfg, clock):
     if grant_id is None:
         return
-    if risk2_streak(conn, grant_id, day, risk_cfg) >= risk_cfg["risk2_streak_break"]:
+    if risk2_streak(conn, grant_id, day) >= risk_cfg["risk2_streak_break"]:
         row = conn.execute("SELECT status FROM auth_grant WHERE grant_id=?", (grant_id,)).fetchone()
         if row and row["status"] == "ACTIVE":
-            halt(conn, grant_id, clock, reason="risk2_streak")
+            # 门禁 N24：冷却时长走 risk.yaml，不再吃默认 30
+            halt(conn, grant_id, clock, reason="risk2_streak",
+                 cooldown_min=int(risk_cfg["cooldown_min"]))
 
 
-def check_grant_breach(conn, grant, day, clock):
+def check_grant_breach(conn, grant, day, clock, cooldown_min=30):
     """Σ 当日 confirmed 买入金额 > gross_max_cents → HALTED grant_breach。"""
     if grant is None:
         return
@@ -197,4 +205,5 @@ def check_grant_breach(conn, grant, day, clock):
         "WHERE grant_id=? AND exec_date=? AND status IN ('confirmed','executed') AND side='buy'",
         (grant["grant_id"], day)).fetchone()[0]
     if total > grant["gross_max_cents"]:
-        halt(conn, grant["grant_id"], clock, reason="grant_breach")
+        # 门禁 N25：同 N24
+        halt(conn, grant["grant_id"], clock, reason="grant_breach", cooldown_min=cooldown_min)

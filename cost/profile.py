@@ -36,7 +36,7 @@ def validate_profile(data, path):
             bad(f"缺字段 {k}")
     # 门禁 P1：version 不再只查存在——未知大版本可能带不兼容 schema，
     # 静默按新字段读会算错费用；本实现只认 version==1。
-    if data["version"] != 1:
+    if isinstance(data["version"], bool) or data["version"] != 1:   # 门禁 N1：True==1 陷阱同法排除
         bad(f"version 不受支持（本实现只认 1）: {data['version']!r}")
     if not _valid_date(data["effective_from"]):
         bad(f"effective_from 非 YYYY-MM-DD: {data['effective_from']!r}")

@@ -701,6 +701,32 @@ def test_P39_P40_credential_gaps_closed():
         os.remove(p)
 
 
+def test_H1_empty_primary_falls_over_to_data_source():
+    """门禁 H1：主源空响应不得吞掉次源真实数据；全空才按空窗口收口。"""
+    class EmptyA(FakeSource):
+        def fetch(self, symbols, start, end, freq):
+            return []
+    db = _mk_db()
+    db2 = _mk_db()
+    try:
+        a = EmptyA(provider="A", bar_ts_list=TS1)
+        b = FakeSource(provider="B", bar_ts_list=TS1)
+        r, _ = _router({"A": a, "B": b}, db=db)
+        res = r.bars([("sz", "000001")], "s", "e", "1min")
+        assert res.source == "B" and len(res.bars) == 2, res
+        assert res.state == "SECONDARY", res.state
+        assert r._fails["A"] == 0            # 空=合法，不计失败连败
+        # 全空 → 合法空窗口（返回空、不报错、不冷却）
+        a2, b2 = EmptyA(provider="A"), EmptyA(provider="B")
+        r2, _ = _router({"A": a2, "B": b2}, db=db2)
+        out = r2.bars([("sz", "000001")], "s", "e", "1min")
+        assert out.bars == [] and out.state == "PRIMARY"
+        assert not r2._cooling
+    finally:
+        os.remove(db)
+        os.remove(db2)
+
+
 def test_repo_feed_yaml_loads_and_migrations_idempotent():
     """仓库自带 feed.yaml 必须能通过自身 schema 校验；0008 双跑幂等。"""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

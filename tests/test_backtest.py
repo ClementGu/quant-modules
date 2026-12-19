@@ -314,7 +314,8 @@ def test_cost_incomplete_and_empty():
     b, s = filled(res)
     check("A-14 缺失分量写 NULL", b.slippage_cents is None and s.slippage_cents is None)
     check("A-14 现金只扣已知项", res.days[-1].equity_cents == 1_048_714, res.days[-1].equity_cents)
-    check("A-14 cost_complete=false", res.cost_complete is False)
+    # 门禁 N22：引擎期完整性未知（None），权威判定在 CLI window_complete
+    check("A-14 引擎不再预判完整性", res.cost_complete is None)
     m = compute_metrics(res.days, res.trades, 1_000_000, False)
     check("A-14 仅相对排序且费用只含已知项", m["relative_rank_only"] == 1 and m["total_fee_cents"] == 1286)
 

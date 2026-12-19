@@ -173,6 +173,7 @@ class FeedRouter:
                 return True
             backoff = min(c[1] * 2, self._cool_max_s)
             self._cooling[provider] = (now + backoff, backoff)
+            self._backoff[provider] = backoff   # 门禁 N23：探活失败的延长退避同入册
         return False
 
     def _record_degraded(self, level, reason, from_source, to_source, recovered_at=None):
@@ -206,6 +207,7 @@ class FeedRouter:
         first = None
         second = None
         first_provider = None
+        empty_provider = None
         for provider in avail:
             try:
                 bars = _fetch(provider)
@@ -213,15 +215,24 @@ class FeedRouter:
                 tried.append(provider)
                 self._mark_fail(provider, now)
                 continue
+            # 门禁 H1：空结果不占主用位——继续向后要数，健康次源不得被空主源静默吞掉；
+            # 全部可用源皆空才按合法空窗口收口（保留 #4 语义）。
+            if not bars:
+                if empty_provider is None:
+                    empty_provider = provider
+                continue
             if first is None:
                 first, first_provider = bars, provider
             else:
                 second = (provider, bars)
                 break
         if first is None:
-            self._state = "DEGRADED"
-            self._record_degraded("DEGRADED", "all_sources_failed", None, None)
-            raise EnvError(f"feed_unavailable: feed={self.feed_name} 全部源不可用且无降级")
+            if empty_provider is not None:
+                first, first_provider = [], empty_provider
+            else:
+                self._state = "DEGRADED"
+                self._record_degraded("DEGRADED", "all_sources_failed", None, None)
+                raise EnvError(f"feed_unavailable: feed={self.feed_name} 全部源不可用且无降级")
 
         # 成功路径：first 为主用值；有校验源则做冲突比对
         result_bars = first
@@ -352,6 +363,9 @@ def _sink_wrap(fn):
             return fn(*a, **kw)
         except QuantError:
             raise
+        except _sq.IntegrityError as e:
+            # 门禁 N27：数据违反约束 = DataError(1)（core/errors §3.6 分型）
+            raise DataError(f"feed_sink_constraint: {e}") from e
         except _sq.Error as e:
             msg = str(e).lower()
             if "no such table" in msg:

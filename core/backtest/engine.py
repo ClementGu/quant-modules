@@ -10,7 +10,8 @@ import hashlib
 from dataclasses import dataclass
 
 # 门禁 P28：死导入（整模块引用）删除——下方全部走显式符号导入
-from core.backtest.matching import (REJECT_BELOW_MIN_LOT, SUPPORTED_BOARDS, Sizing, amount_cents,
+from core.backtest.matching import (REJECT_BELOW_MIN_LOT, REJECT_BOARD as matching_REJECT_BOARD,
+                                    SUPPORTED_BOARDS, Sizing, amount_cents,
                                     fill_reject_reason, limit_prices, order_qty)
 from core.context import Ctx
 from core.errors import DataError, EnvError
@@ -27,7 +28,8 @@ DEG_VALUATION_FROZEN = "valuation_frozen"
 REASON_HOLD = "hold_expired"
 REASON_STOP = "stop_loss"
 REASON_TAKE = "take_profit"
-REJECT_BOARD = "board_not_supported"
+# 门禁 N17：REJECT_BOARD 与 matching 双处定义——统一引用单一来源
+REJECT_BOARD = matching_REJECT_BOARD
 # 门禁 P33：撮合实际消费 volume/amount_cents——纳入空值前置扫描，
 # 否则 NULL volume 被 fill_reject_reason 误标涨跌停锁、NULL amount 让 CLI 把 TypeError 判成 env(2)
 SCAN_FIELDS = ("market", "code", "open", "high", "low", "close", "volume", "amount_cents")
@@ -134,6 +136,22 @@ def _prev_day(d):
     return _shift(d, 1)
 
 
+class _FallbackCalendarReader:
+    """与 scripts/run.py 同名机制（§6.2/§7.3）：日历不覆盖时回落 daily_kline 实际日期。"""
+
+    def __init__(self, market):
+        self._m = market
+
+    def __getattr__(self, name):
+        return getattr(self._m, name)
+
+    def trading_days(self, start, end, as_of=None):
+        got = self._m.trading_days(start, end, as_of=as_of)
+        if got:
+            return got
+        return self._m.daily_dates(start, end, as_of=as_of)
+
+
 def resolve_calendar(market, start, end):
     """交易日历。全空 → daily_dates 降级并标 calendar_missing；
     日历起点晚于 start → 缺失段用 daily_dates 并标 calendar_degraded（§3.5）。"""
@@ -211,6 +229,10 @@ def run_backtest(market, bt_id, cfg, pipe_cfg, selector_cfg, start, end, fee_mod
         raise EnvError(f"bt_st_history_unavailable: exclude_st=true 且 {start} 早于 data_as_of={data_as_of}")
 
     days, degraded = resolve_calendar(market, start, end)
+
+    # 门禁 H3：降级日历必须贯穿到 ctx.market——模块/selector 读 trading_days 也得回落
+    if degraded:
+        market = _FallbackCalendarReader(market)
     if not days:
         raise EnvError(f"bt_range_no_trading_day: {start} ~ {end}")
     for d in scan_days_before(market, start, max_warmup_days + 2):
@@ -290,6 +312,7 @@ def run_backtest(market, bt_id, cfg, pipe_cfg, selector_cfg, start, end, fee_mod
                 n_rejected += 1
                 if it.side == "sell":
                     pos.state = "held"     # 卖出被拒回持有，次日重判
+            # 门禁 N18 判「假」：Intent 契约无数量字段，below-min-lot 尝试量即 0，如实记录
             trades.append(trade_row(it, d, "filled" if reason is None else "rejected",
                                     qty, price, amount, fee, reason))
         pending = []
@@ -342,7 +365,7 @@ def run_backtest(market, bt_id, cfg, pipe_cfg, selector_cfg, start, end, fee_mod
         equity_prev = cash + mv
     for it in pending:                    # 末日产出的意图不再撮合：expired 行 exec_date 记意图产生日
         trades.append(trade_row(it, it.signal_date, "expired"))
-    return BacktestResult(bt_id, day_rows, trades, sorted(all_degraded), fee_model.complete,
+    return BacktestResult(bt_id, day_rows, trades, sorted(all_degraded), None,  # 门禁 N22：完整性权威判定在 CLI window_complete，引擎不再冒充
                          tuple(sorted(profile_hashes)), combo_rows, rules_by_date)
 
 
