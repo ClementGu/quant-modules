@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS bt_metric (
   max_drawdown_pct     REAL,
   max_dd_peak          TEXT,
   max_dd_end           TEXT,
-  sharpe_daily         REAL,
+  sharpe_annualized    REAL,   -- 年化口径（日收益×√252，门禁26#12 更名自证；本分支未合并，就地改
   win_rate             REAL,
   avg_win_pct          REAL,
   avg_loss_pct         REAL,

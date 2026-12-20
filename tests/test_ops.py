@@ -663,6 +663,155 @@ def test_M14_M15_M12_gate_units():
     assert rej4 == "limit_rule_unavailable", (ch4, rej4)     # 无匹配规则=fail-closed 拒单不炸批
 
 
+def test_H26_batch_exposure_and_M21_idempotent():
+    """门禁26#26：同标的双 combo 第二条必须被累计口径拒；#21 排序 tie-break 后幂等。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, _ = _analytics(tmp, combos=[("c1", "sh", "600001"), ("c2", "sh", "600001")])
+        mkt = _market(tmp)
+        pos = os.path.join(tmp, "pos.yaml")
+        with open(pos, "w", encoding="utf-8") as f:
+            f.write("as_of: 2024-01-12\ncapital_cents: 100000000\npositions: []\n")
+        bt = os.path.join(tmp, "bt.yaml")
+        with open(bt, "w", encoding="utf-8") as f:
+            f.write("sizing: {mode: fixed_pct, position_pct: 0.24, max_positions: 5, lot_size: 100}\n"
+                    "execution: {fill_price: next_open, max_order_amount_cents: 100000000000, participation_max: 0.9}\n")
+        rc, out = _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos,
+                                         "--market-db", mkt, "--sizing", bt])
+        assert rc == 0 and len(out["intents"]) == 1, out
+        assert any(x["reason"] == "single_position_cap" for x in out["rejected"]), out
+        rc2, out2 = _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos,
+                                          "--market-db", mkt, "--sizing", bt])
+        assert rc2 == 0
+        ids1 = {i["intent_id"] for i in out["intents"]}
+        ids2 = {i["intent_id"] for i in out2["intents"]}
+        assert ids1 == ids2, (ids1, ids2)
+        n = st.conn.execute("SELECT COUNT(*) c FROM auth_intent").fetchone()["c"]
+        assert n == 2, n   # 通过+拒绝各一行，重跑无重复
+        st.close()
+
+
+def test_M17_transition_requires_actual_status():
+    """门禁26#17：stale frm 迁移必须拒——行上实际 status 说了算。"""
+    from core.errors import DataError
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp)
+        mkt = _market(tmp)
+        _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos, "--market-db", mkt])
+        iid = st.conn.execute("SELECT intent_id FROM auth_intent WHERE status='risk_passed'").fetchone()["intent_id"]
+        try:
+            ops_cli.A.intent_transition(st.conn, iid, "waiting_confirm", "confirmed",
+                                        lambda: "2024-01-15T10:00:00")
+            assert False, "stale frm 应拒"
+        except DataError as e:
+            assert "invalid_state_transition" in str(e), e
+        row = st.conn.execute("SELECT status FROM auth_intent WHERE intent_id=?", (iid,)).fetchone()
+        assert row["status"] == "risk_passed", dict(row)
+        st.close()
+
+
+def test_M20_sell_derisk_on_overcap_holding():
+    """门禁26#20：超限持仓的递减卖出放行；同额买入仍拒。"""
+    from types import SimpleNamespace
+    from ops.risk import gate_one, load_risk
+    cfg = load_risk(os.path.join(ROOT, "ops", "risk.yaml"))
+    pos = {"as_of": "2024-01-12", "capital_cents": 10 ** 9, "hash": "h",
+           "positions": [{"market": "sh", "code": "600001", "qty": 300000,
+                          "buy_date": "2024-01-02", "buy_price": 10.0}]}
+    lc = {("sh", "600001"): 10.0}
+    base = dict(market="sh", code="600001", qty=50000, lot_size=100, order_type="market",
+                limit_price=None, band=(), exec_date=EXEC_D, expire_date="2024-01-16",
+                ref_close=10.0)
+    ch, rej = gate_one(SimpleNamespace(side="sell", **base), cfg, pos, lc, None, 0, "main")
+    assert rej is None and ch["R1"] == "pass", (ch, rej)     # 30%→25% 递减放行
+    ch2, rej2 = gate_one(SimpleNamespace(side="buy", **base), cfg, pos, lc, None, 0, "main")
+    assert rej2 == "single_position_cap", (ch2, rej2)
+
+
+def test_M24_rule_gap_env_transparent_chain():
+    """门禁26#24：limit_rule_unavailable 归环境类——不打断也不计数 risk2 连续链。"""
+    from ops.risk import GATE2_ENV_REASONS
+    assert "limit_rule_unavailable" in GATE2_ENV_REASONS
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp, run=False)
+        seq = 0
+        for reason in ("price_deviation", "limit_rule_unavailable", "price_deviation"):
+            seq += 1
+            st.conn.execute(
+                "INSERT INTO auth_intent (intent_id, run_id, grant_id, market, code, side, qty, "
+                "order_type, signal_date, exec_date, expire_date, status, reject_reason, created_at, "
+                "risk1_json, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (f"i{seq}", "r0", "g1", "sh", "600001", "buy", 100, "market",
+                 SIG_D, EXEC_D, "2024-01-16", "rejected", reason, "2024-01-15T09:00:00",
+                 "{}", "2024-01-16T15:00:00"))
+        st.conn.commit()
+        assert ops_cli.A.risk2_streak(st.conn, "g1", EXEC_D) == 2   # 修复前：break → 1
+        st.close()
+
+
+def test_M25_L4_L5_M23_input_guards():
+    """门禁26#25/#4/#5/#23：grant/exec 日期规范、--plan 数组、sizing 值域。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp)
+        mkt = _market(tmp)
+        rc, o = _run_cli(_base(adb) + ["grant", "--grant-date", "2025-1-5", "--profile", "balanced",
+                                       "--single-max-cents", "100", "--gross-max-cents", "100",
+                                       "--equity-cents", "10000000000"])
+        assert rc == 1 and "grant_date_invalid" in o["error"], (rc, o)
+        rc, o = _run_cli(_base(adb) + ["execute", "--exec-date", "20250105", "--positions", pos,
+                                       "--market-db", mkt, "--limit-rules", _rules_file(tmp)])
+        assert rc == 1 and "exec_date_invalid" in o["error"], (rc, o)
+        _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos, "--market-db", mkt])
+        rc, o = _run_cli(_base(adb) + ["execute", "--exec-date", EXEC_D, "--positions", pos,
+                                       "--market-db", mkt, "--plan", "5",
+                                       "--limit-rules", _rules_file(tmp)])
+        assert rc == 1 and "plan_list_invalid" in o["error"], (rc, o)
+        bt = os.path.join(tmp, "bt.yaml")
+        src = open(os.path.join(ROOT, "backtest.yaml"), encoding="utf-8").read() \
+            .replace("lot_size: 100", "lot_size: 0")
+        open(bt, "w", encoding="utf-8").write(src)
+        rc, o = _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos,
+                                       "--market-db", mkt, "--sizing", bt])
+        assert rc == 2 and "ops_sizing_invalid" in o["error"], (rc, o)
+        st.close()
+
+
+def test_L6_confirm_business_anchor():
+    """门禁26#6：confirm 与 execute 同业务锚点——历史日回放 per_order 确认可用。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp)
+        mkt = _market(tmp)
+        _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos, "--market-db", mkt])
+        rl = _rules_file(tmp)
+        rc, o = _run_cli(_base(adb) + ["execute", "--exec-date", EXEC_D, "--positions", pos,
+                                       "--market-db", mkt, "--limit-rules", rl])
+        iid = o["rejected"][0]["intent_id"]
+        rc, o = _run_cli(_base(adb) + ["confirm", "--intent-id", iid, "--yes"])
+        assert rc == 1 and "confirm_window_elapsed" in o["error"], (rc, o)   # 墙钟在 2026
+        rc, o = _run_cli(_base(adb) + ["confirm", "--intent-id", iid, "--yes",
+                                       "--exec-date", EXEC_D])
+        assert rc == 0 and o["status"] == "confirmed", (rc, o)               # 业务锚点内
+        st.close()
+
+
+def test_L13_manual_qty_guard():
+    """门禁26#13：manual 卖出 qty≤0 在构造前类型化拒绝（不再撞 qty CHECK 裸逃）。"""
+    from core.errors import DataError
+    from ops.plan import manual_sell_intent
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp)
+        from ops.positions import load_positions
+        from ops.risk import load_risk
+        p = load_positions(pos)
+        cfg = load_risk(os.path.join(ROOT, "ops", "risk.yaml"))
+        try:
+            manual_sell_intent(st.conn, "sh", "600001", 0, EXEC_D, "2024-01-16",
+                               p, cfg, None, {}, {}, lambda: "2024-01-15T09:00:00")
+            assert False, "qty=0 应拒"
+        except DataError as e:
+            assert "plan_invalid_qty" in str(e), e
+        st.close()
+
+
 def main():
     import traceback
     tests = sorted((k, v) for k, v in globals().items() if k.startswith("test_") and callable(v))

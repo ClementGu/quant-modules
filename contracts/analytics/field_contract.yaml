@@ -94,7 +94,7 @@ tables:
       max_drawdown_pct:      {type: REAL, nullable: true}
       max_dd_peak:           {type: TEXT, nullable: true}   # 最大回撤区间的峰日
       max_dd_end:            {type: TEXT, nullable: true}   # 最大回撤区间的谷日
-      sharpe_daily:          {type: REAL, nullable: true}
+      sharpe_annualized:     {type: REAL, nullable: true}
       win_rate:              {type: REAL, nullable: true}
       avg_win_pct:           {type: REAL, nullable: true}
       avg_loss_pct:          {type: REAL, nullable: true}

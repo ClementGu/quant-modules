@@ -369,6 +369,44 @@ def test_selfcheck_s15_kwonly_start_blocked():
         assert code == 1 and "S15" in out, (code, out)
 
 
+def test_selfcheck_s15_module_fn_and_daily_dates():
+    """门禁26#2/#22：模块级 def daily_dates(start,…) 改写 start 也要拦。"""
+    txt = "def daily_dates(start, end, as_of=None):\n    start = '2024-12-01'\n    return [start, end]\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        _write_tmp_file(tmp, "core/backtest/daywrap.py", txt)
+        code, out, _err = _run(tmp)
+        assert code == 1 and "S15" in out, (code, out)
+
+
+def test_selfcheck_s13_non_rate_floats_allowed():
+    """门禁26#18：(0,1) 非费率语义浮点不再误伤；rate 语义位仍拦。"""
+    ok = "TOL = 1e-9\nHALF = 0.5\ndef scale(x, factor=0.5):\n    return x * factor\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        _write_tmp_file(tmp, "cost/tols.py", ok)
+        code, out, _ = _run(tmp)
+        assert code == 0, (code, out)
+    bad = "BUY_RATE = 0.001\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        _write_tmp_file(tmp, "cost/badr.py", bad)
+        code, out, _ = _run(tmp)
+        assert code == 1 and "S13" in out, (code, out)
+
+
+def test_selfcheck_s12_cross_function_same_name_ok():
+    """门禁26#19：污点按函数作用域——另一函数同名变量入 execute 不再冤枉。"""
+    txt = ("class S:\n    def fetch(self, *a):\n        return []\n"
+           "def _fetch(src):\n    bars = src.fetch()\n    return bars\n"
+           "def _persist(conn):\n    bars = [1, 2]\n    conn.execute('INSERT INTO t VALUES (?)', bars)\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_repo(tmp)
+        _write_tmp_file(tmp, "feed/scoped.py", txt)
+        code, out, _ = _run(tmp)
+        assert code == 0, (code, out)
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

@@ -18,7 +18,7 @@ from core.context import SqliteMarketReader, system_now  # noqa: E402
 from core.errors import DataError, EnvError, QuantError  # noqa: E402
 from core.signal import canonical_json  # noqa: E402
 from ops import auth as A  # noqa: E402
-from ops.plan import build_plan  # noqa: E402   # 门禁 P8：manual_sell_intent 未接线 CLI，不静默导入
+from ops.plan import AI_COLS, build_plan  # noqa: E402   # 门禁 P8：manual_sell_intent 未接线 CLI，不静默导入
 from ops.positions import load_positions  # noqa: E402
 from ops.risk import GATE2_ENV_REASONS, compute_equity, gate_two, load_risk  # noqa: E402
 
@@ -28,8 +28,18 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def _sizing(path):
     from core.backtest.matching import Sizing
     import yaml
-    with open(path, encoding="utf-8") as f:
-        cfg = yaml.safe_load(f)
+    # 门禁26#7/#23：与 load_risk/load_positions 同规——解析类失败落 EnvError、值域
+    # 非法落 ops_sizing_invalid，不再 yaml.YAMLError/AttributeError/ZeroDivisionError
+    # 裸逃（单行 JSON 契约 + lot_size=0 除零 / 负数反向取整超预算）。
+    try:
+        with open(path, encoding="utf-8") as f:
+            cfg = yaml.safe_load(f)
+    except OSError as e:
+        raise EnvError(f"ops_sizing_invalid: {path} 不可读: {e}") from e
+    except yaml.YAMLError as e:
+        raise EnvError(f"ops_sizing_invalid: {path} 解析失败: {e}") from e
+    if not isinstance(cfg, dict):
+        raise EnvError(f"ops_sizing_invalid: {path} 顶层必须为 mapping")
     sz = cfg.get("sizing") or {}
     if not isinstance(sz, dict):
         raise EnvError("ops_sizing_invalid: backtest.yaml.sizing 必须为 mapping")
@@ -42,11 +52,19 @@ def _sizing(path):
     for k in ("max_order_amount_cents", "participation_max"):
         if ex.get(k) is None:
             raise EnvError(f"ops_sizing_invalid: execution.{k} 必填（不静默猜测）")
-    return Sizing(position_pct=float(sz.get("position_pct", 0.2)),
-                  max_positions=int(sz.get("max_positions", 5)),
-                  lot_size=int(sz.get("lot_size", 100)),
-                  max_order_amount_cents=int(ex["max_order_amount_cents"]),
-                  participation_max=float(ex["participation_max"]))
+    out = Sizing(position_pct=float(sz.get("position_pct", 0.2)),
+                 max_positions=int(sz.get("max_positions", 5)),
+                 lot_size=int(sz.get("lot_size", 100)),
+                 max_order_amount_cents=int(ex["max_order_amount_cents"]),
+                 participation_max=float(ex["participation_max"]))
+    bad = [k for k, ok in (("position_pct", 0 < out.position_pct <= 1),
+                           ("max_positions", out.max_positions > 0),
+                           ("lot_size", out.lot_size > 0),
+                           ("max_order_amount_cents", out.max_order_amount_cents > 0),
+                           ("participation_max", 0 < out.participation_max <= 1)) if not ok]
+    if bad:
+        raise EnvError(f"ops_sizing_invalid: 值域非法 {bad}（对齐 load_backtest_config 口径）")
+    return out
 
 
 def _prev_bar_of(reader, market, code, day):
@@ -160,6 +178,9 @@ def _position_closes(market_db, positions, grant_date):
 
 def cmd_grant(args, store, clock):
     risk_cfg = load_risk(args.risk)
+    # 门禁26#25（medium，M25）：grant_date 原样入库进 grant_id 与 expires_at 拼接，
+    # 非规范串（2025-1-5/20250606）字典序不可预测且 active_grant 永不命中——静默无效授权。
+    _require_iso_day(args.grant_date, "grant_date")
     if args.profile not in risk_cfg["profiles"]:
         raise DataError(f"grant_profile_unknown: {args.profile!r} 不在 risk.yaml profiles")
     # 门禁21#6(L6)：负上限会过 R8 比较但落 CHECK/语义错乱，显式拒
@@ -208,11 +229,17 @@ def cmd_grant(args, store, clock):
 
 
 def cmd_confirm(args, store, clock):
-    row = store.conn.execute("SELECT intent_id, run_id, grant_id, market, code, side, qty, order_type, limit_price, signal_date, exec_date, expire_date, status, reject_reason, risk1_json, risk2_json, created_at, confirmed_at, expires_at, executed_at FROM auth_intent WHERE intent_id=?", (args.intent_id,)).fetchone()
+    row = store.conn.execute(f"SELECT {AI_COLS} FROM auth_intent WHERE intent_id=?",
+                               (args.intent_id,)).fetchone()
     if row is None:
         raise DataError(f"intent_not_found: {args.intent_id}")
     # 门禁 P30：确认必须仍在窗口内——超时只能由执行侧置 expired，CLI 不得放行迟到确认（A-18）
-    if str(row["expires_at"])[:19] < clock()[:19]:
+    # 门禁26#6（low，L6）：execute 把窗口锚在业务日（ref_now），confirm 却拿墙钟比对
+    # ——历史/回放 --exec-date 场景 confirm 永远 elapsed。同锚点：--exec-date 传入即用。
+    anchor = clock()
+    if getattr(args, "exec_date", None):
+        anchor = _require_iso_day(args.exec_date, "exec_date") + "T15:00:00"
+    if str(row["expires_at"])[:19] < str(anchor)[:19]:
         raise DataError(f"confirm_window_elapsed: intent {args.intent_id} 确认窗已过")
     if not args.yes:
         return {"confirm_dry": {"intent_id": args.intent_id, "status": row["status"],
@@ -220,7 +247,8 @@ def cmd_confirm(args, store, clock):
                                 "side": row["side"], "qty": row["qty"]}}
     if row["status"] != "waiting_confirm":
         raise DataError(f"invalid_state_transition: auth_intent {args.intent_id} {row['status']}→confirmed")
-    A.intent_transition(store.conn, args.intent_id, "waiting_confirm", "confirmed", clock)
+    A.intent_transition(store.conn, args.intent_id, "waiting_confirm", "confirmed",
+                        lambda: anchor)
     store.conn.commit()
     return {"intent_id": args.intent_id, "status": "confirmed"}
 
@@ -239,6 +267,14 @@ def cmd_resume(args, store, clock):
     return {"from_grant": args.grant_id, "new_grant_id": gid, "status": "ACTIVE"}
 
 
+def _require_iso_day(v, what):
+    """CLI 业务日期参数统一守卫：非规范串此前静默匹配 0 行/污染字典序比较。"""
+    from core.signal import is_valid_date
+    if not is_valid_date(str(v)):
+        raise DataError(f"{what}_invalid: {v!r} 必须为 YYYY-MM-DD")
+    return str(v)
+
+
 def cmd_execute(args, store, clock):
     from ops.adapters.dry_run import DryRunAdapter
     if args.adapter != "dry_run":
@@ -249,7 +285,7 @@ def cmd_execute(args, store, clock):
     rules = _rules(args.market_db, getattr(args, "limit_rules", None))
     adapter = DryRunAdapter(store.conn)
     now = clock()
-    day = args.exec_date or now[:10]
+    day = _require_iso_day(args.exec_date, "exec_date") if args.exec_date else now[:10]
     # 人工闸计时基准：显式 --exec-date 时以该业务日终为界（执行日是显式业务日期，
     # 不让墙钟与历史/夹具日期打架）；缺省退回实时钟。
     ref_now = (args.exec_date + "T15:00:00") if args.exec_date else now   # 日内业务基准（非日终，确认窗不跨零点）
@@ -261,8 +297,14 @@ def cmd_execute(args, store, clock):
     # 门禁23#9（low，L9）：`--plan ""`（shell 变量未设的常态）此前落 None=全量执行，
     # 违背 N5「显式空 plan=0 条」——显式给出就走解析（空串→input_invalid(1)）。
     ids = json.loads(args.plan) if args.plan is not None else None
+    if ids is not None and (not isinstance(ids, list)
+                            or not all(isinstance(x, str) for x in ids)):
+        # 门禁26#5（low，L5）：--plan 5/true/'"abc"' 此前 TypeError 炸 traceback 或
+        # 静默匹配 0 行——契约：字符串数组，否则 DataError(1)。
+        raise DataError(f"plan_list_invalid: --plan 必须为 intent_id 字符串数组，got {ids!r}")
     rows = store.conn.execute(
-        "SELECT intent_id, run_id, grant_id, market, code, side, qty, order_type, limit_price, signal_date, exec_date, expire_date, status, reject_reason, risk1_json, risk2_json, created_at, confirmed_at, expires_at, executed_at FROM auth_intent WHERE exec_date=? AND status IN ('risk_passed','waiting_confirm','confirmed') "
+        f"SELECT {AI_COLS} FROM auth_intent WHERE exec_date=? "
+        "AND status IN ('risk_passed','waiting_confirm','confirmed') "
         "ORDER BY rowid", (day,)).fetchall()
     if ids is not None:   # 门禁 N5：显式空 plan = 处理 0 条，不是全量
         want = set(ids)
@@ -482,6 +524,7 @@ def main(argv=None):
 
     c = sub.add_parser("confirm")
     c.add_argument("--intent-id", required=True)
+    c.add_argument("--exec-date", default=None)
     c.add_argument("--yes", action="store_true")
 
     h = sub.add_parser("halt")

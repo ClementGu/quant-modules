@@ -1,7 +1,7 @@
-import math as _math
 """回测配置 backtest.yaml 的加载与校验（第4单设计 v2.2 §3.2）。"""
 
 import hashlib
+import math as _math   # 门禁26#11：import 压在 docstring 之上会让 __doc__ 变 None
 import os
 from dataclasses import dataclass
 from typing import Mapping

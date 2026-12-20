@@ -324,7 +324,8 @@ def check_field_contract(files, missing, violations):
 
 
 def _calls_named(tree, name):
-    """遍历 tree，产出 (调用节点, 它所在的各层循环/异常处理节点)。"""
+    """遍历 tree，产出名为 name 的 ast.Call 节点（循环/异常归属另由
+    _inside_loop_or_try 判定）。门禁26#3：旧 docstring 谎报返回元组。"""
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             func = node.func
@@ -334,9 +335,12 @@ def _calls_named(tree, name):
 
 
 def _inside_loop_or_try(tree, target):
-    """target 是否处在 For / While / Try 节点内部。"""
+    """target 是否处在循环或「带 except 处理」的 try 内部。
+    门禁26#10：try/finally（无 handler）不存在吞异常重试，不得计入 S11 射程；
+    AsyncFor 同为循环。"""
     for node in ast.walk(tree):
-        if isinstance(node, (ast.For, ast.While, ast.Try)):
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)) or \
+                (isinstance(node, ast.Try) and node.handlers):
             for sub in ast.walk(node):
                 if sub is target and sub is not node:
                     return True
@@ -392,34 +396,45 @@ def check_backtest_no_reader_wrap(files, missing, violations):
             tree = ast.parse(_read(f))
         except SyntaxError:
             continue
-        for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
-            for fn in cls.body:
-                if not (isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
-                        and fn.name in ("bars", "cross_section", "trading_days")):   # 门禁 P35：async def 同扫
-                    continue
-                args = {a.arg for a in list(fn.args.args) + list(fn.args.posonlyargs)
-                        + list(fn.args.kwonlyargs)}   # 门禁 P4：kw-only/pos-only 形参同扫
-                if "start" not in args:
-                    continue
-                def _hits_start(tg):
-                    if isinstance(tg, ast.Name):
-                        return tg.id == "start"
-                    if isinstance(tg, (ast.Tuple, ast.List)):          # start, end = … 元组目标
-                        return any(_hits_start(e) for e in tg.elts)
-                    return False
-                for node in ast.walk(fn):
-                    tgs = []
-                    if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-                        tgs = node.targets if isinstance(node, ast.Assign) else [node.target]
-                    elif isinstance(node, ast.NamedExpr):              # (start := …)
-                        tgs = [node.target]
-                    elif isinstance(node, ast.For):                    # for start in …
-                        tgs = [node.target]
-                    elif isinstance(node, ast.withitem) and node.optional_vars is not None:
-                        tgs = [node.optional_vars]
-                    if any(_hits_start(t) for t in tgs):
-                        violations.append(f"{rel}: S15 {cls.name}.{fn.name} 改写了读取起始日期 start")
+        # 门禁26#22/#2：daily_dates 同为 reader 协议带 start 的方法（clamp 一样截历史）；
+        # 模块级同名函数（def bars(start,...) 包装）同扫；self.start=… 属性目标命中。
+        _READER_FNS = ("bars", "cross_section", "trading_days", "daily_dates")
+        tree0 = ast.parse(_read(f))
+        fns = [(getattr(c, "name", "?"), g)
+               for c in (n for n in ast.walk(tree0) if isinstance(n, ast.ClassDef))
+               for g in c.body] + \
+              [("<module>", n) for n in ast.iter_child_nodes(tree0)
+               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for owner, fn in fns:
+            if not (isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and fn.name in _READER_FNS):   # 门禁 P35：async def 同扫
+                continue
+            args = {a.arg for a in list(fn.args.args) + list(fn.args.posonlyargs)
+                    + list(fn.args.kwonlyargs)}   # 门禁 P4：kw-only/pos-only 形参同扫
+            if "start" not in args:
+                continue
 
+            def _hits_start(tg):
+                if isinstance(tg, ast.Name):
+                    return tg.id == "start"
+                if isinstance(tg, ast.Attribute):   # self.start = … 同样改写起点
+                    return tg.attr == "start"
+                if isinstance(tg, (ast.Tuple, ast.List)):   # start, end = … 元组目标
+                    return any(_hits_start(e) for e in tg.elts)
+                return False
+            for node in ast.walk(fn):
+                tgs = []
+                if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                    tgs = node.targets if isinstance(node, ast.Assign) else [node.target]
+                elif isinstance(node, ast.NamedExpr):              # (start := …)
+                    tgs = [node.target]
+                elif isinstance(node, (ast.For, ast.AsyncFor)):    # for start in …
+                    tgs = [node.target]
+                elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+                    tgs = [node.optional_vars]
+                if any(_hits_start(t) for t in tgs):
+                    tag = fn.name if owner == "<module>" else f"{owner}.{fn.name}"
+                    violations.append(f"{rel}: S15 {tag} 改写了读取起始日期 start")
 
 def check_hardcoded(files, missing, violations):
     for f in files:
@@ -433,12 +448,10 @@ def check_hardcoded(files, missing, violations):
 
 
 def check_feed_no_raw_persist(files, missing, violations):
-    """S12：feed/ 内 fetch 取回的原始 bar 变量直接流入 execute(/print( → 拦。
+    """S12：fetch 原始结果变量直接流入 execute/print → 拦（必须先过清洗/映射）。
 
-    [推断] v1 判据为「同一名字直传」级污点（fetch 结果先赋给变量、该变量再原样
-    作为 execute/print 实参）；经 _bars_hash 等派生函数后传入不算违规——摘要正是
-    设计允许的落库形态。跨别名传播的深层数据流不在本规则射程（记已知限制）。
-    """
+    门禁26#19：污点集按 FunctionDef 作用域独立收集与检查——跨函数同名不误伤；
+    模块级语句视为独立作用域。"""
     for f in files:
         rel = _relpath(f).replace(os.sep, "/")
         if not rel.startswith("feed/"):
@@ -447,36 +460,43 @@ def check_feed_no_raw_persist(files, missing, violations):
             tree = ast.parse(_read(f))
         except SyntaxError:
             continue
-        tainted = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) \
-                    and isinstance(node.value.func, ast.Attribute) and node.value.func.attr == "fetch":
-                for t in node.targets:
-                    if isinstance(t, ast.Name):
-                        tainted.add(t.id)
-        if not tainted:
-            continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
+        scopes = [n for n in ast.walk(tree)
+                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for scope in scopes:
+            tainted = set()
+            for node in ast.walk(scope):
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) \
+                        and isinstance(node.value.func, ast.Attribute) and node.value.func.attr == "fetch":
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            tainted.add(t.id)
+            if not tainted:
                 continue
-            fn = node.func
-            fname = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
-            if fname not in ("execute", "print"):
-                continue
-            def _flat(xs):
-                for x in xs:
-                    if isinstance(x, (ast.Tuple, ast.List)):
-                        yield from _flat(x.elts)
-                    else:
-                        yield x
-            args = list(_flat(list(node.args) + [kw.value for kw in node.keywords]))
-            if any(isinstance(a, ast.Name) and a.id in tainted for a in args):
-                violations.append(f"{rel}: S12 fetch 原始 bar {getattr([a for a in args if isinstance(a, ast.Name) and a.id in tainted][0], 'id', '')!r} 直接流入 {fname}(")
-                break
+            for node in ast.walk(scope):
+                if not isinstance(node, ast.Call):
+                    continue
+                fn_ = node.func
+                fname = fn_.attr if isinstance(fn_, ast.Attribute) else getattr(fn_, "id", None)
+                if fname not in ("execute", "print"):
+                    continue
+
+                def _flat(xs):
+                    for x in xs:
+                        if isinstance(x, (ast.Tuple, ast.List)):
+                            yield from _flat(x.elts)
+                        else:
+                            yield x
+                args = list(_flat(list(node.args) + [kw.value for kw in node.keywords]))
+                if any(isinstance(a, ast.Name) and a.id in tainted for a in args):
+                    hit = [a for a in args if isinstance(a, ast.Name) and a.id in tainted][0]
+                    violations.append(f"{rel}: S12 fetch 原始 bar {hit.id!r} 直接流入 {fname}(")
+                    break
 
 
 def check_cost_no_rate_literals(files, missing, violations):
-    """S13：cost/ 内出现费率数值字面量（0<v<1 浮点）→ 拦；费率只能来自 profile。"""
+    """S13：cost/ 内「费率语义位」出现 0<v<1 字面量 → 拦；费率只能来自 profile。
+    门禁26#18：此前任意 (0,1) 浮点全拦——容差 1e-9、对半比 0.5 等合法常量误伤。
+    收窄：仅赋值目标名/关键字名/函数形参默认值名含 rate 时才判定。"""
     for f in files:
         rel = _relpath(f).replace(os.sep, "/")
         if not rel.startswith("cost/"):
@@ -485,9 +505,31 @@ def check_cost_no_rate_literals(files, missing, violations):
             tree = ast.parse(_read(f))
         except SyntaxError:
             continue
+        def _lit01(v):
+            return isinstance(v, ast.Constant) and isinstance(v.value, float) and 0 < v.value < 1
         for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, float) and 0 < node.value < 1:
-                violations.append(f"{rel}: S13 出现疑似费率字面量 {node.value!r}（费率一律来自 cost_profile）")
+            hits = []
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and "rate" in t.id.lower() for t in node.targets) \
+                    and _lit01(node.value):
+                hits.append(node.value.value)
+            elif isinstance(node, ast.keyword) and "rate" in (node.arg or "").lower() \
+                    and _lit01(node.value):
+                hits.append(node.value.value)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                a = node.args
+                names = [x.arg for x in list(a.args) + list(a.kwonlyargs)]
+                dflt = list(a.defaults) + [x for x in a.kw_defaults if x is not None]
+                off = len(names) - len(a.defaults)
+                for i_, nm in enumerate(names):
+                    k = i_ - off
+                    if "rate" in nm.lower() and 0 <= k < len(a.defaults) and _lit01(a.defaults[k]):
+                        hits.append(a.defaults[k].value)
+                for nm, dv in zip(a.kwonlyargs, a.kw_defaults):
+                    if "rate" in nm.arg.lower() and dv is not None and _lit01(dv):
+                        hits.append(dv.value)
+            for v in hits:
+                violations.append(f"{rel}: S13 费率语义位出现字面量 {v!r}（费率一律来自 cost_profile）")
 
 
 CHECKS = [

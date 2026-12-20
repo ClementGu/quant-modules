@@ -1,7 +1,7 @@
 """授权两档 + 状态机 + 熔断复位（第4单设计 v2.4 §5）。
 
 合法迁移（§5.1 钉死，其余一律 DataError(1) invalid_state_transition）：
-  auth_grant:  NONE→GRANTED→ACTIVE→{HALTED|EXPIRED|REVOKED}；HALTED→GRANTED（次日复位新建行）
+  auth_grant:  NONE→GRANTED→ACTIVE→{HALTED|EXPIRED|REVOKED}；复位=次日新建 GRANTED 行（旧行保持 HALTED）
   auth_intent: intent→risk_passed→waiting_confirm→{confirmed|expired}；
                confirmed→{executed|rejected}；risk_passed→rejected（闸二）；intent→rejected（闸一）
 所有迁移写 audit_log（actor='ops'，action=grant/intent_<FROM>_to_<TO> / circuit_breaker / cooled_down）。
@@ -14,7 +14,8 @@ from core.signal import canonical_json
 GRANT_FLOW = {
     ("NONE", "GRANTED"), ("GRANTED", "ACTIVE"),
     ("ACTIVE", "HALTED"), ("ACTIVE", "EXPIRED"), ("ACTIVE", "REVOKED"),
-    ("HALTED", "GRANTED"),                       # 复位 = 新行，旧行保持 HALTED
+    # 门禁26#1（low）：删 ("HALTED","GRANTED") 死边——resume 走 create_grant 新行，
+    # 旧行保持 HALTED；此边从未被走，若被走 else 分支还会留 stale halt 元数据。
 }
 INTENT_FLOW = {
     ("intent", "risk_passed"), ("intent", "rejected"),
@@ -37,6 +38,12 @@ def grant_transition(conn, grant_id, frm, to, clock, reason=None, cooldown_min=3
     if (frm, to) not in GRANT_FLOW:
         raise DataError(f"invalid_state_transition: auth_grant {grant_id} {frm}→{to}")
     now = clock()
+    # 门禁26#17（medium）：只验 (frm,to) 不读行上实际 status——stale frm 也能迁移并
+    # 写假 from 进审计。先读实况再判，与各调用点（halt/resume 均先读）口径一致。
+    row = conn.execute("SELECT status FROM auth_grant WHERE grant_id=?", (grant_id,)).fetchone()
+    if row is None or row["status"] != frm:
+        raise DataError(f"invalid_state_transition: auth_grant {grant_id} 实际 status="
+                        f"{row['status'] if row else 'absent'} ≠ {frm}")
     # 显式分支（不用动态拼列名）
     if to == "ACTIVE":
         conn.execute("UPDATE auth_grant SET status='ACTIVE', activated_at=? WHERE grant_id=?", (now, grant_id))
@@ -55,12 +62,21 @@ def intent_transition(conn, intent_id, frm, to, clock, reason=None, extra=None):
     if (frm, to) not in INTENT_FLOW:
         raise DataError(f"invalid_state_transition: auth_intent {intent_id} {frm}→{to}")
     now = clock()
+    # 门禁26#17（medium）：先读行上实际 status（与 halt/resume 的守卫一致），再带
+    # AND status=? 落 UPDATE，rowcount=0 即拒绝——状态机不可被 stale frm 绕过。
+    row = conn.execute("SELECT status FROM auth_intent WHERE intent_id=?", (intent_id,)).fetchone()
+    if row is None or row["status"] != frm:
+        raise DataError(f"invalid_state_transition: auth_intent {intent_id} 实际 status="
+                        f"{row['status'] if row else 'absent'} ≠ {frm}")
     col = {"confirmed": "confirmed_at", "executed": "executed_at"}.get(to)
     # 门禁 P46/P48：reject_reason 语义是拒绝原因——仅 to=='rejected' 落列；daily_grant 等
     # 迁移 reason 只进 audit detail。此前 COALESCE 无差别写列，confirmed/executed 行被挂 reason。
     # 终态失败（rejected/expired）落原因；confirmed/executed 等成功迁移 reason 只进审计。
-    conn.execute("UPDATE auth_intent SET status=?, reject_reason=? WHERE intent_id=?",
-                 (to, reason if to in ("rejected", "expired") else None, intent_id))
+    cur = conn.execute("UPDATE auth_intent SET status=?, reject_reason=? "
+                       "WHERE intent_id=? AND status=?",
+                       (to, reason if to in ("rejected", "expired") else None, intent_id, frm))
+    if cur.rowcount == 0:   # SELECT 与 UPDATE 之间被并发改写——同样拒绝，不写假审计
+        raise DataError(f"invalid_state_transition: auth_intent {intent_id} 并发状态漂移 {frm}→{to}")
     if col:
         conn.execute(f"UPDATE auth_intent SET {col}=? WHERE intent_id=?", (now, intent_id))
     detail = {"intent_id": intent_id, "from": frm, "to": to, "reason": reason}

@@ -66,14 +66,21 @@ def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
     from ops.risk import gate_one
     from core.backtest.matching import order_qty
 
+    # 门禁26#21（M21）：(market,code,date) 多 combo 并列行的次序必须确定——seq 进
+    # intent_id，tie 顺序漂移会破 A-20 幂等（两次 plan 同行为不同 id → 重复插入）。
     rows = conn.execute(
         "SELECT combo_id, market, code, date, score, confidence FROM sig_combo "
-        "WHERE run_id=? AND direction='long' ORDER BY market, code, date", (run_id,)).fetchall()
+        "WHERE run_id=? AND direction='long' ORDER BY market, code, date, combo_id", (run_id,)).fetchall()
     if not rows:
         raise DataError(f"run_not_found 或该 run 无 long 组合行: run_id={run_id}")
     intents, rejected = [], []
     # 门禁 N14：equity 是循环不变量，提出逐行重算
     eq_all = _equity(positions, last_closes)
+    # 门禁26#26（high）：sig_combo PK 含 combo_id，同标的多组合各产一行——单条过 R1
+    # 合计可超限、现金重复计。批内维护 working copy（持仓+现金），后续意图按累计判定。
+    work_pos = {"as_of": positions["as_of"], "hash": positions["hash"],
+                "capital_cents": int(positions["capital_cents"]),
+                "positions": [dict(p) for p in positions["positions"]]}
     for i, r in enumerate(rows):
         key = (r["market"], r["code"])
         ref = exec_ref_closes.get(key)
@@ -81,7 +88,7 @@ def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
             rejected.append({"market": r["market"], "code": r["code"], "stage": "plan",
                              "reason": "no_signal_day_close"})
             continue
-        qty = order_qty(sizing, positions["capital_cents"], eq_all, ref,
+        qty = order_qty(sizing, work_pos["capital_cents"], eq_all, ref,
                         bar_amounts.get(key) or 0)
         if qty <= 0:
             rejected.append({"market": r["market"], "code": r["code"], "stage": "plan",
@@ -105,7 +112,7 @@ def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
             lot_size=sizing.lot_size)
         # 门禁21#11(M11)：plan 期此前恒传 grant=None，R8（授权不得宽于硬上限）
         # 只在 grant 创建时用近似权益查一次——这里用次日 ACTIVE 授权复查。
-        checks, rej = gate_one(it, risk_cfg, positions, last_closes, grant,
+        checks, rej = gate_one(it, risk_cfg, work_pos, last_closes, grant,
                                _day_orders(conn, exec_day, iid), boards.get(key),
                                meta_ok=key in boards, is_trading_day=exec_day > r["date"])
         it = OrderIntent(**{**it.__dict__, "risk1": {
@@ -123,6 +130,17 @@ def build_plan(conn, run_id, positions, risk_cfg, sizing, calendar,
                              "reason": persisted["reject_reason"] or rej})
         elif eff in ("risk_passed", "waiting_confirm", "confirmed", "executed"):
             intents.append(persisted)
+            # 门禁26#26（high）：通过即占用批次预算——同标的合并计数、现金扣减
+            amt = int(round(int(it.qty) * float(it.ref_close) * 100))
+            for q in work_pos["positions"]:
+                if (q["market"], q["code"]) == (it.market, it.code):
+                    q["qty"] = int(q["qty"]) + int(it.qty)
+                    break
+            else:
+                work_pos["positions"].append(
+                    {"market": it.market, "code": it.code, "qty": int(it.qty),
+                     "buy_date": it.signal_date, "buy_price": float(it.ref_close)})
+            work_pos["capital_cents"] -= amt
         else:
             # 门禁 N12：expired/intent 等中间/终态不再两头不落——归入 rejected 供调用方感知
             rejected.append({"intent_id": it.intent_id, "market": it.market,
@@ -135,6 +153,10 @@ def manual_sell_intent(conn, market, code, qty, exec_date, expire_date, position
                        risk_cfg, sizing, boards, last_closes, clock, lot_size=None):
     """V13 人工卖出意图（首版唯一卖出来源）；signal_inputs 用 positions_hash（V20）。"""
     from ops.risk import gate_one
+    # 门禁26#13（low，L13）：qty<=0 会过 _upsert 的 INSERT 撞 auth_intent.qty CHECK
+    # （裸 IntegrityError）——构造前类型化拒绝
+    if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
+        raise DataError(f"plan_invalid_qty: 卖出数量必须为正整数，got {qty!r}")
     ls = lot_size or sizing.lot_size
     sig_id = f"manual|{exec_date}|{market}|{code}"
     iid = make_intent_id("manual", sig_id, exec_date, 0, qty)
@@ -196,6 +218,11 @@ def _day_orders(conn, day, exclude_id=None):
 _AI_COLS = ("intent_id, run_id, grant_id, market, code, side, qty, order_type, limit_price, "
             "signal_date, exec_date, expire_date, status, reject_reason, risk1_json, risk2_json, "
             "created_at, confirmed_at, expires_at, executed_at")
+
+
+# 门禁26#9（low，L9）：列清单唯一来源对外暴露——scripts/ops.py 不再二次内联，
+# 迁移改列时所有读取方同点生效。
+AI_COLS = _AI_COLS
 
 
 def _upsert_intent(conn, it, status, rej, clock):

@@ -94,7 +94,8 @@ def compute_metrics(days, trades, capital_initial_cents, cost_complete):
         "max_drawdown_pct": round(dd[2] * 100, 4) if dd else None,
         "max_dd_peak": dd[1] if dd else None,
         "max_dd_end": dd[0] if dd else None,
-        "sharpe_daily": round(mean_r / std_r * math.sqrt(252), 4) if std_r else None,
+        # 门禁26#12（low，L12）：值是按日收益×√252 的年化 Sharpe，列名必须自证口径
+        "sharpe_annualized": round(mean_r / std_r * math.sqrt(252), 4) if std_r else None,
         "win_rate": round(len(wins) / len(pnl), 4) if pnl else None,
         # 门禁 N36：列名 *_pct 统一百分数口径（其余 *_pct 均已 ×100）
         "avg_win_pct": round(_mean([p[2] for p in wins]) * 100, 4) if wins else None,

@@ -378,7 +378,7 @@ class AnalyticsStore:
             # 顺序插值（顺序不稳定 + 注入面），缺键直接 KeyError 暴露而非静默少列。
             mcols = ("n_days", "n_orders", "n_fills", "n_rejected", "n_closed",
                      "total_return_pct", "annualized_return_pct", "max_drawdown_pct",
-                     "max_dd_peak", "max_dd_end", "sharpe_daily", "win_rate",
+                     "max_dd_peak", "max_dd_end", "sharpe_annualized", "win_rate",
                      "avg_win_pct", "avg_loss_pct", "profit_factor", "avg_hold_days",
                      "turnover_total", "total_fee_cents", "by_year_json", "relative_rank_only")
             self._conn.execute(

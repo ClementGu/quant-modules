@@ -45,7 +45,9 @@ def normalize_positions(data, where=""):
     import datetime as _dt
     def _iso_day(v, what):
         if isinstance(v, (_dt.date, _dt.datetime)):
-            v = v.isoformat()          # YAML 裸日期解析为 date 对象，归一为串
+            # 门禁26#15/#16：datetime.isoformat 产 19+ 字符，会在下方 10 长守卫被误拒
+            # ——对象归一时直接截日（注释承诺的「仍是规范形」在这里成立）
+            v = v.isoformat()[:10]
         if not isinstance(v, str) or not v:
             bad(f"{what} 必须为日期串，got {v!r}")
         # 门禁23#4（low，L4）："2026-12-17junk" 截断后被接受——字符串输入必须
@@ -89,7 +91,8 @@ def normalize_positions(data, where=""):
         # positions_hash/equity/闸门——标识符必须逐字符合法否则拒
         if not isinstance(mk, str) or mk not in VALID_MARKETS:
             bad(f"positions[{i}].market 必须为 {sorted(VALID_MARKETS)} 内字符串，got {mk!r}")
-        if not isinstance(cd, str) or not re.fullmatch(r"\d{6}", cd):
+        # 门禁26#14（low，L14）：\d 匹配全角数字——６００００１ 曾过守卫，下游才迟拒
+        if not isinstance(cd, str) or not re.fullmatch(r"[0-9]{6}", cd):
             bad(f"positions[{i}].code 必须为 6 位数字字符串（裸 000001 在 YAML 是 int），got {cd!r}")
         key = (mk, cd)
         if key in seen:

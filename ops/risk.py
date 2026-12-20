@@ -92,6 +92,7 @@ def gate_one(intent, risk_cfg, positions, last_closes, grant, day_orders,
     held = sum(p["qty"] * _last(p) * 100 for p in positions["positions"]
                if (p["market"], p["code"]) == (intent.market, intent.code))
     gross = sum(p["qty"] * _last(p) * 100 for p in positions["positions"])
+    held0, gross0 = held, gross
     if intent.side == "buy":
         held += amount
         gross += amount
@@ -100,13 +101,16 @@ def gate_one(intent, risk_cfg, positions, last_closes, grant, day_orders,
         gross -= min(amount, gross)
     # 门禁 N29：held/gross 为浮点累加、amount 为 int——统一到整数分再比较
     held, gross = int(round(held)), int(round(gross))
-    checks["R1"] = "pass" if held <= equity * risk_cfg["single_max_pct"] else "fail"
-    # R2 总持仓市值（卖出为减）
-    checks["R2"] = "pass" if gross <= equity * risk_cfg["gross_max_pct"] else "fail"
+    # 门禁26#20（medium）：超限持仓的「严格递减」卖出必须放行（风险递减操作契约，
+    # 门禁#2/23#15 同源）——绝对上限只约束不递减的单；部分减仓 40%→35% 不再被拒。
+    de_risk = (intent.side == "sell" and held <= held0 and gross <= gross0)
+    checks["R1"] = "pass" if de_risk or held <= equity * risk_cfg["single_max_pct"] else "fail"
+    checks["R2"] = "pass" if de_risk or gross <= equity * risk_cfg["gross_max_pct"] else "fail"
     # R3 当日委托笔数
     checks["R3"] = "pass" if day_orders < risk_cfg["max_orders_per_day"] else "fail"
-    # R4 板别 main|gem（常量，§4.4）
-    checks["R4"] = "pass" if meta_ok and board in ("main", "gem") else "fail"
+    # R4 板别（门禁26#8：matching.SUPPORTED_BOARDS 单一来源，与 gate_two 同集合）
+    from core.backtest.matching import SUPPORTED_BOARDS
+    checks["R4"] = "pass" if meta_ok and board in SUPPORTED_BOARDS else "fail"
     # R5 lot（qty 已在 plan 侧整手取整；此处防御性复检）
     # 门禁23#15（medium，M15）：A股零股必须一次性卖出——卖出不受整手约束，否则
     # 非整手持仓永卖不掉，违背「降风险单必须放行」的门禁#2 契约。
@@ -151,7 +155,10 @@ def gate_one(intent, risk_cfg, positions, last_closes, grant, day_orders,
 # 闸二环境类原因：不计熔断连拒（§5.3 触发 2 定义）
 GATE2_REJECT_REASONS = ("buy_limit_up_locked", "sell_limit_down_locked",
                         "participation_cap", "price_deviation")
-GATE2_ENV_REASONS = ("exec_data_unavailable",)
+# 门禁26#24（medium）：limit_rule_unavailable=规则缺口（环境/数据配置面），与
+# exec_data_unavailable 同族——必须计入环境集：risk2_streak 对它 continue 不打断链、
+# maybe_break 不为它拉击连计数。
+GATE2_ENV_REASONS = ("exec_data_unavailable", "limit_rule_unavailable")
 
 
 def gate_two(intent, risk_cfg, exec_bar, board, is_st, limit_rules, grant_active):
