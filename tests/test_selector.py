@@ -493,6 +493,39 @@ def test_config_boards_unknown_env():
 
 
 
+def test_M20_L8_calendar_straddle_and_cache():
+    """门禁23#20：跨日历起点补 head 段；#8：apply_selector 必须消费 ctx.cache。"""
+    import datetime as dt
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "market.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(
+            "CREATE TABLE meta_symbol (market TEXT, code TEXT, name TEXT, board TEXT, is_st INTEGER, list_date TEXT);"
+            "CREATE TABLE symbol_registry (market TEXT, code TEXT, status TEXT, kind TEXT, first_seen TEXT, last_seen TEXT);"
+            "CREATE TABLE daily_kline (market TEXT, code TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL, amount_cents INTEGER);"
+            "CREATE TABLE trade_calendar (date TEXT);")
+        run = dt.date.fromisoformat(RUN_DAY)
+        days = [(run - dt.timedelta(days=i)).isoformat() for i in range(150)]
+        conn.executemany("INSERT INTO daily_kline VALUES ('sh','600000',?,1,1,1,1,100.0,1000000)",
+                         [(d,) for d in days])
+        conn.execute("INSERT INTO trade_calendar VALUES (?)", (RUN_DAY,))   # 日历只覆盖运行日
+        conn.execute("INSERT INTO meta_symbol VALUES ('sh','600000','x','main',0,'2008-01-02')")
+        conn.execute("INSERT INTO symbol_registry VALUES ('sh','600000','listed','stock','2008-01-02',?)", (RUN_DAY,))
+        conn.commit(); conn.close()
+        reader = SqliteMarketReader(db)
+        res = apply_selector(_make_ctx(reader), _make_cfg())
+        assert ("sh", "600000") in res.pool, res.counts      # 不补 head 则 listed<60 全池尽筛
+        calls = {"n": 0}
+        class _C:
+            def trading_days(self, *a, **k):
+                calls["n"] += 1
+                return reader.trading_days(*a, **k)
+        ctx = Ctx(date=RUN_DAY, as_of=RUN_DAY, freq="1d", clock="", market=reader,
+                  universe=[], params={}, logger=None, cache=_C())
+        res2 = apply_selector(ctx, _make_cfg())
+        assert ("sh", "600000") in res2.pool and calls["n"] >= 1, (res2.counts, calls)
+
+
 def main():
     import traceback
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

@@ -8,9 +8,12 @@
 - 内容非法（结构 / buy_date 晚于 as_of / qty ≤ 0 等）→ DataError(1) positions_invalid
 """
 
+import math
 import os
+import re
 
 from core.errors import DataError, EnvError
+from core.signal import VALID_MARKETS, is_valid_date
 from core.positions_hash import positions_hash as _positions_hash
 
 
@@ -45,8 +48,11 @@ def normalize_positions(data, where=""):
             v = v.isoformat()          # YAML 裸日期解析为 date 对象，归一为串
         if not isinstance(v, str) or not v:
             bad(f"{what} 必须为日期串，got {v!r}")
+        # 门禁23#4（low，L4）："2026-12-17junk" 截断后被接受——字符串输入必须
+        # 逐字规范（date/datetime 对象 isoformat 后截 10 位仍是规范形）。
+        if isinstance(v, str) and len(v) != 10:
+            bad(f"{what} 长度须为 10（YYYY-MM-DD），got {v!r}")
         v = str(v)[:10]
-        from core.signal import is_valid_date
         # 门禁21#9：3.11+ 的 fromisoformat 接受基本格式 20261217/周序数形，
         # 非规范串会让 buy_date>as_of 的字典序比较失效——统一走 is_valid_date
         if not is_valid_date(v):
@@ -74,7 +80,6 @@ def normalize_positions(data, where=""):
         if buy_date > as_of:
             bad(f"positions[{i}].buy_date {buy_date} 晚于 as_of {as_of}")
         price = r["buy_price"]
-        import math
         if (isinstance(price, bool) or not isinstance(price, (int, float))
                 or not math.isfinite(float(price)) or price <= 0):
             # 门禁 N11：nan/inf 此前过比较后被 compute_equity 里炸裸 ValueError
@@ -82,11 +87,9 @@ def normalize_positions(data, where=""):
         mk, cd = r["market"], r["code"]
         # 门禁21#8：str() 强转会把 YAML 裸 000001（解析成 int 1）静默改写进
         # positions_hash/equity/闸门——标识符必须逐字符合法否则拒
-        from core.signal import VALID_MARKETS
-        import re as _re
         if not isinstance(mk, str) or mk not in VALID_MARKETS:
             bad(f"positions[{i}].market 必须为 {sorted(VALID_MARKETS)} 内字符串，got {mk!r}")
-        if not isinstance(cd, str) or not _re.fullmatch(r"\d{6}", cd):
+        if not isinstance(cd, str) or not re.fullmatch(r"\d{6}", cd):
             bad(f"positions[{i}].code 必须为 6 位数字字符串（裸 000001 在 YAML 是 int），got {cd!r}")
         key = (mk, cd)
         if key in seen:

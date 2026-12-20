@@ -370,7 +370,11 @@ def _sink_wrap(fn):
             msg = str(e).lower()
             # 门禁21#4(L4)：旧表缺列写入选 no such column，同样归 schema 诊断；
             # 未知 sqlite 错误按 §3.6「拿不准落 1」对齐 _wrap_sqlite 分型。
-            if "no such table" in msg or "no such column" in msg:
+            if ("no such table" in msg or "no such column" in msg
+                    or "has no column" in msg
+                    or "on conflict clause does not match" in msg):
+                # 门禁23#13（medium，M13）：旧表缺列的 INSERT 实际报 "has no column named"、
+                # 旧 PK 报 "ON CONFLICT ... does not match"——两种都是 schema 漂移诊断。
                 raise EnvError(f"feed_schema_missing: 0008 未应用或旧结构: {e}") from e
             if "locked" in msg or "busy" in msg:
                 raise EnvError(f"feed_db_busy: {e}") from e

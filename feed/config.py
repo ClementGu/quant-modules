@@ -61,8 +61,10 @@ def _check_credential_inline(source, idx, path, where="", label=None):
         sub = f"{where}.{k}" if where else k
         if not where and k == _ALLOWED_CRED_REF:
             if not isinstance(v, str) or not v:
-                _base = label if label is not None else ("credential_ref" if idx < 0 else f"sources[{idx}].credential_ref")
-                _fail(path, f"{_base if idx < 0 else _base + '.credential_ref'} 引用名必须为非空字符串")
+                # 门禁23#11（medium，M11）：_base 已含 .credential_ref 再拼一次会产出
+                # `sources[0].credential_ref.credential_ref`；前缀一次成形。
+                _pfx = label if label is not None else ("" if idx < 0 else f"sources[{idx}]")
+                _fail(path, f"{_pfx + '.' if _pfx else ''}credential_ref 引用名必须为非空字符串")
             continue
         # 门禁 P39：凭据键名判定先行——非空容器（dict/list）值同样拒绝，堵住
         # `token: {value: "x"}` 递归绕过；list 元素递归扫描（headers: [{token: …}]）。

@@ -1,3 +1,4 @@
+import math as _math
 """回测配置 backtest.yaml 的加载与校验（第4单设计 v2.2 §3.2）。"""
 
 import hashlib
@@ -148,8 +149,10 @@ def load_backtest_config(path, repo_root) -> BacktestConfig:
         # 仅值域 ≤0 才是数据类 invalid_param(1)。此前混分型违背本函数 docstring。
         if isinstance(v, bool) or not isinstance(v, _NUM):
             raise _invalid("exit", key, v)
-        if v <= 0:
-            raise DataError(f"invalid_param: exit.{key} 须为正数或 null，got {v!r}")
+        if not _math.isfinite(float(v)) or v <= 0:
+            # 门禁23#7（low，L7）：YAML .nan/.inf 过 _NUM 且 `<=0` 恒 False——NaN 会让
+            # _exit_reason 两侧比较恒假、静默关掉止损/止盈。加载期即拒。
+            raise DataError(f"invalid_param: exit.{key} 须为有限正数或 null，got {v!r}")
     x_cfg = ExitConfig(hold, exit_cfg.get("stop_loss_pct"), exit_cfg.get("take_profit_pct"))
 
     dq = _require(data, "dq", Mapping)

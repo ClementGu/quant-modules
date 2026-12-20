@@ -100,7 +100,9 @@ def build_fee_model(cost_dir):
             return all(cost_complete(select_profile(profiles, d)[2]) for d in {days[0], days[-1]})
         return all(cost_complete(p[2]) for p in profiles)   # 无窗口信息才退全聚合
 
-    return (FeeModel(fees_fn, True), profiles), window_complete
+    # 门禁23#10（low，L10）：complete 字段删除——引擎从不读取，完整性唯一口径是
+    # window_complete()（P34 决策）；构造期硬编 True 是误导性死状态。
+    return (FeeModel(fees_fn), profiles), window_complete
 
 
 def _window_cost_hash(result, profiles, args):

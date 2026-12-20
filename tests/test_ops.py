@@ -568,6 +568,101 @@ def test_M9_positions_code_must_be_str():
             assert "非合法 ISO 日期" in str(e) or "必须为日期串" in str(e), e
 
 
+def test_H22_expired_window_never_confirmed_by_grant():
+    """门禁23#22（H1）：per_order 窗口已过的 waiting_confirm 不得借 ACTIVE 授权转正——
+    只能 expired（A-18），过期单绝不送适配器。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp)
+        mkt = _market(tmp)
+        _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos, "--market-db", mkt])
+        rl = _rules_file(tmp)
+        rc, o = _run_cli(_base(adb) + ["execute", "--exec-date", EXEC_D, "--positions", pos,
+                                       "--market-db", mkt, "--limit-rules", rl])
+        assert rc == 0 and all(x["reason"] == "waiting_confirm" for x in o["rejected"]), o
+        st.conn.execute("UPDATE auth_intent SET expires_at='2024-01-15T09:03:00'")
+        st.conn.commit()
+        rc, g = _run_cli(_base(adb) + ["grant", "--grant-date", EXEC_D, "--profile", "balanced",
+                                       "--single-max-cents", "100000000", "--gross-max-cents", "7000000000",
+                                       "--positions", pos, "--equity-cents", "10000000000"])
+        assert rc == 0, g
+        rc, o = _run_cli(_base(adb) + ["execute", "--exec-date", EXEC_D, "--positions", pos,
+                                       "--market-db", mkt, "--limit-rules", rl])
+        assert rc == 0 and o["executed"] == [], o
+        statuses = {r["status"] for r in st.conn.execute("SELECT status FROM auth_intent")}
+        assert statuses == {"expired"}, statuses   # sweep 归位，无一 confirmed/executed
+        st.close()
+
+
+def test_H23_adapter_error_breaks_whole_batch():
+    """门禁23#23（H2）：place 抛异常=熔断信号——HALT 授权 + 本批剩余不再送适配器。"""
+    from ops.adapters.dry_run import DryRunAdapter
+    orig = DryRunAdapter.place
+    def boom(self, intent, clock):
+        raise RuntimeError("broker down")
+    DryRunAdapter.place = boom
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            st, adb, pos = _analytics(tmp)
+            mkt = _market(tmp)
+            _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos, "--market-db", mkt])
+            rc, g = _run_cli(_base(adb) + ["grant", "--grant-date", EXEC_D, "--profile", "balanced",
+                                           "--single-max-cents", "100000000", "--gross-max-cents", "7000000000",
+                                           "--positions", pos, "--equity-cents", "10000000000"])
+            assert rc == 0, g
+            rc, o = _run_cli(_base(adb) + ["execute", "--exec-date", EXEC_D, "--positions", pos,
+                                           "--market-db", mkt, "--limit-rules", _rules_file(tmp)])
+            assert rc == 0 and o["executed"] == [] and o["halted"] is True, o
+            reasons = {x["reason"] for x in o["rejected"]}
+            assert reasons == {"adapter_error", "circuit_breaker_halted"} or \
+                reasons == {"adapter_error", "exec_integrity_violation"}, reasons
+            gr = st.conn.execute("SELECT status, halt_reason FROM auth_grant").fetchone()
+            assert gr["status"] == "HALTED" and gr["halt_reason"] == "exec_integrity", dict(gr)
+            n_exec = st.conn.execute("SELECT COUNT(*) c FROM exec_audit WHERE action='place'").fetchone()["c"]
+            assert n_exec == 0, n_exec   # 异常后无任何 place 落审计（含首单在异常前也无成功 place）
+            st.close()
+    finally:
+        DryRunAdapter.place = orig
+
+
+def test_L9_explicit_empty_plan_is_not_full_batch():
+    """门禁23#9（L9）：--plan ""（未设 shell 变量的常态）必须报错而非全量执行。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        st, adb, pos = _analytics(tmp)
+        mkt = _market(tmp)
+        _run_cli(_base(adb) + ["plan", "--run-id", "r1", "--positions", pos, "--market-db", mkt])
+        rc, o = _run_cli(_base(adb) + ["execute", "--exec-date", EXEC_D, "--positions", pos,
+                                       "--market-db", mkt, "--plan", "",
+                                       "--limit-rules", _rules_file(tmp)])
+        assert rc == 1 and "ops_input_invalid" in o["error"], (rc, o)
+        rows = st.conn.execute("SELECT status FROM auth_intent").fetchall()
+        assert all(r["status"] == "risk_passed" for r in rows), rows   # 一条都没被动
+        st.close()
+
+
+def test_M14_M15_M12_gate_units():
+    """门禁23#14/#15/#12：gate_two 板别支持集 fail-closed；卖出不受整手；规则缺口落
+    limit_rule_unavailable 不炸批。"""
+    from types import SimpleNamespace
+    from ops.risk import gate_one, gate_two, load_risk
+    cfg = load_risk(os.path.join(ROOT, "ops", "risk.yaml"))
+    pos = {"as_of": "2024-01-12", "capital_cents": 10 ** 12, "hash": "h",
+           "positions": [{"market": "sh", "code": "600001", "qty": 150,
+                          "buy_date": "2024-01-02", "buy_price": 10.0}]}
+    it = SimpleNamespace(market="sh", code="600001", side="sell", qty=150, lot_size=100,
+                         order_type="market", limit_price=None, band=(), exec_date=EXEC_D,
+                         expire_date="2024-01-16", ref_close=10.0)
+    ch, rej = gate_one(it, cfg, pos, {("sh", "600001"): 10.0}, None, 0, "main")
+    assert rej is None and ch["R5"] == "pass", (ch, rej)     # 零股卖出必须放行
+    it2 = SimpleNamespace(**{**it.__dict__, "side": "buy"})
+    ch2, rej2 = gate_one(it2, cfg, pos, {}, None, 0, "main")
+    assert rej2 == "invalid_lot" and ch2["R5"] == "fail", (ch2, rej2)
+    bar = {"open": 10.0, "amount_cents": 10 ** 12, "prev_close": 10.0}
+    ch3, rej3 = gate_two(it, cfg, bar, "star", False, [], True)
+    assert rej3 == "board_not_supported", (ch3, rej3)        # R4 禁板不得从闸二漏网
+    ch4, rej4 = gate_two(it, cfg, bar, "main", False, [], True)
+    assert rej4 == "limit_rule_unavailable", (ch4, rej4)     # 无匹配规则=fail-closed 拒单不炸批
+
+
 def main():
     import traceback
     tests = sorted((k, v) for k, v in globals().items() if k.startswith("test_") and callable(v))

@@ -418,7 +418,7 @@ def check_backtest_no_reader_wrap(files, missing, violations):
                     elif isinstance(node, ast.withitem) and node.optional_vars is not None:
                         tgs = [node.optional_vars]
                     if any(_hits_start(t) for t in tgs):
-                            violations.append(f"{rel}: S15 {cls.name}.{fn.name} 改写了读取起始日期 start")
+                        violations.append(f"{rel}: S15 {cls.name}.{fn.name} 改写了读取起始日期 start")
 
 
 def check_hardcoded(files, missing, violations):

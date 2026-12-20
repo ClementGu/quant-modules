@@ -49,6 +49,15 @@ def _sizing(path):
                   participation_max=float(ex["participation_max"]))
 
 
+def _prev_bar_of(reader, market, code, day):
+    """严格早于 day 的最后一根日线（回看 30 日，覆盖长假/停牌边界）。"""
+    import datetime as _dtm
+    d1 = (_dtm.date.fromisoformat(str(day)[:10]) - _dtm.timedelta(days=1)).isoformat()
+    rows = reader.bars(market, code, (_dtm.date.fromisoformat(str(day)[:10])
+                                      - _dtm.timedelta(days=30)).isoformat(), d1, freq="1d")
+    return rows[-1] if rows else None
+
+
 def _day_bar(reader, market, code, day):
     rows = reader.bars(market, code, day, day, freq="1d")
     return rows[-1] if rows else None
@@ -58,6 +67,12 @@ def cmd_plan(args, store, clock):
     positions = load_positions(args.positions)
     risk_cfg = load_risk(args.risk)
     sizing = _sizing(args.sizing)
+    # 门禁23#16（medium，M16）：plan 的 order_qty 用 backtest.yaml 参与率、闸二 R11 用
+    # risk.yaml——两处不一致时 plan 出的 risk_passed 会在执行被 participation_cap 拒
+    # 并推 risk2 连击。plan 侧以 R11 为上限钳制（宁可保守，不放行必拒单）。
+    import dataclasses
+    sizing = dataclasses.replace(
+        sizing, participation_max=min(sizing.participation_max, risk_cfg["participation_max"]))
     reader = SqliteMarketReader(args.market_db)
     run = store.conn.execute("SELECT data_as_of FROM sig_run WHERE run_id=?", (args.run_id,)).fetchone()
     if run is None:
@@ -164,23 +179,23 @@ def cmd_grant(args, store, clock):
             raise DataError(f"grant_expires_invalid: {args.expires_at!r} 非 ISO 时间/日期")
     # 门禁21#19（high）：成本估值会放大浮亏组合的权益、架空 R8/A-19 硬上限——
     # 有持仓必须市场估值；给了 --equity-cents 且有行情时也做交叉核验（±5%）
-    positions = None
+    # 门禁23#21（medium，M21）：--equity-cents 且缺 --market-db 时此前完全不加载持仓、
+    # 任意权益值直通——与自动计算路径的 grant_needs_market 自相矛盾。统一：
+    # 有持仓必须有行情估值，--equity-cents 只是声明值，偏差>5% 仍拒。
+    positions = load_positions(args.positions)
+    if positions["positions"] and not args.market_db:
+        raise DataError("grant_needs_market: 有持仓时权益必须按市值估（--market-db 必填，成本估值会放大浮亏）")
+    market_equity = compute_equity(
+        positions, _position_closes(args.market_db, positions, args.grant_date)
+        if positions["positions"] else {})
     if args.equity_cents is not None:
         equity = int(args.equity_cents)
-        if args.market_db:
-            positions = load_positions(args.positions)
-            if positions["positions"]:
-                mk_eq = compute_equity(positions, _position_closes(args.market_db, positions, args.grant_date))
-                if mk_eq and abs(equity - mk_eq) > mk_eq * 0.05:
-                    raise DataError(f"grant_equity_mismatch: --equity-cents {equity} 与市场估值 {mk_eq} 偏差>5%")
+        # 交叉核验限定有持仓场景：空仓时 capital_cents 是模板值、--equity-cents 是
+        # 人工账户声明，两者语义不同层级，不强判（越权路径已由 grant_needs_market 封死）
+        if positions["positions"] and market_equity and abs(equity - market_equity) > market_equity * 0.05:
+            raise DataError(f"grant_equity_mismatch: --equity-cents {equity} 与市场估值 {market_equity} 偏差>5%")
     else:
-        positions = load_positions(args.positions)
-        if positions["positions"]:
-            if not args.market_db:
-                raise DataError("grant_needs_market: 有持仓时权益必须按市值估（--market-db 必填，成本估值会放大浮亏）")
-            equity = compute_equity(positions, _position_closes(args.market_db, positions, args.grant_date))
-        else:
-            equity = compute_equity(positions, {})
+        equity = market_equity
     hard_single = equity * risk_cfg["single_max_pct"]
     hard_gross = equity * risk_cfg["gross_max_pct"]
     if args.single_max_cents > hard_single or args.gross_max_cents > hard_gross:
@@ -243,7 +258,9 @@ def cmd_execute(args, store, clock):
     grant = A.active_grant(store.conn, day, ref_now)
     halted = bool(violation)
     out_exec, out_rej = [], []
-    ids = json.loads(args.plan) if args.plan else None
+    # 门禁23#9（low，L9）：`--plan ""`（shell 变量未设的常态）此前落 None=全量执行，
+    # 违背 N5「显式空 plan=0 条」——显式给出就走解析（空串→input_invalid(1)）。
+    ids = json.loads(args.plan) if args.plan is not None else None
     rows = store.conn.execute(
         "SELECT intent_id, run_id, grant_id, market, code, side, qty, order_type, limit_price, signal_date, exec_date, expire_date, status, reject_reason, risk1_json, risk2_json, created_at, confirmed_at, expires_at, executed_at FROM auth_intent WHERE exec_date=? AND status IN ('risk_passed','waiting_confirm','confirmed') "
         "ORDER BY rowid", (day,)).fetchall()
@@ -298,7 +315,11 @@ def cmd_execute(args, store, clock):
                 continue
         elif st == "waiting_confirm" and lg is not None:
             # 门禁 N26：早前 per_order 遗留的 waiting_confirm，本轮已有 ACTIVE 授权——
-            # waiting_confirm→confirmed 放行，不再滞留死区
+            # waiting_confirm→confirmed 放行，不再滞留死区。
+            # 门禁23#22（high）：借授权转正前必须过窗口——per_order 确认窗已过的行
+            # 只能 expired（A-18），绝不 confirmed，否则过期单送适配器。
+            if _expired(store.conn, r["intent_id"], ref_now):
+                continue
             A.intent_transition(store.conn, r["intent_id"], "waiting_confirm", "confirmed",
                                 lambda: ref_now, "daily_grant")
             store.conn.execute("UPDATE auth_intent SET grant_id=? WHERE intent_id=?",
@@ -325,7 +346,10 @@ def cmd_execute(args, store, clock):
         m = reader.meta(*key)
         board = (m.get("board") if isinstance(m, dict) else m.board) if m else None
         is_st = bool(m.get("is_st") if isinstance(m, dict) else m.is_st) if m else False
-        prev = _day_bar(reader, key[0], key[1], r["signal_date"])
+        # 门禁23#17（medium，M17）：manual sell 的 signal_date==exec_date，按 signal_date
+        # 取 prev 会拿到执行日自身收盘（look-ahead，R9/R10 带算错）。prev 一律取严格
+        # 早于执行日的最后一根（plan 路径 signal_date 本就是前一交易日，结果不变）。
+        prev = _prev_bar_of(reader, key[0], key[1], r["exec_date"])
         exbar = _day_bar(reader, key[0], key[1], r["exec_date"])
         exec_bar = None
         if exbar is not None:
@@ -370,6 +394,14 @@ def cmd_execute(args, store, clock):
             A.intent_transition(store.conn, r["intent_id"], "confirmed", "rejected", lambda: ref_now,
                                 "adapter_error")
             out_rej.append({"intent_id": r["intent_id"], "reason": "adapter_error"})
+            # 门禁23#23（high）：abort_mismatch 按 §8 就是熔断信号——本批立即拉闸：
+            # ACTIVE 授权 HALT(exec_integrity)，halted 置真使剩余意图走熔断通道，
+            # 不再有任何一单送适配器（此前 halted 只在循环前算一次，异常后继续放行）。
+            if grant is not None:
+                A.halt(store.conn, grant["grant_id"], lambda: ref_now, reason="exec_integrity",
+                       cooldown_min=int(risk_cfg["cooldown_min"]))
+                grant = None
+            halted = True
             continue
         A.intent_transition(store.conn, r["intent_id"], "confirmed", "executed", lambda: ref_now)
         out_exec.append({"intent_id": r["intent_id"], "ack": ack.raw})
@@ -471,9 +503,12 @@ def main(argv=None):
     e.add_argument("--limit-rules", default=None)
 
     args = ap.parse_args(argv)
-    store = AnalyticsStore(args.analytics_db)
+    store = None
     clock = system_now
     try:
+        # 门禁23#18（medium，M18）：构造失败（缺库/迁移错→EnvError）此前逃在 try 外，
+        # traceback 直出、无 JSON、无退出码分型。
+        store = AnalyticsStore(args.analytics_db)
         fn = {"plan": cmd_plan, "grant": cmd_grant, "confirm": cmd_confirm,
               "halt": cmd_halt, "resume": cmd_resume, "execute": cmd_execute}[args.cmd]
         out = fn(args, store, clock)
@@ -492,7 +527,8 @@ def main(argv=None):
                          ensure_ascii=False))
         return 2
     finally:
-        store.close()
+        if store is not None:
+            store.close()
 
 
 if __name__ == "__main__":

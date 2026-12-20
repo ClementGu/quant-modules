@@ -41,7 +41,6 @@ class FeeModel:
     """费用模型（CLI 里由 cost 包装配）。fees_fn(qty, price, side, exec_date) 返回 §7.2 六个分量
     （缺失为 None）与所用费率配置哈希 profile_hash。"""
     fees_fn: object
-    complete: bool
 
     def fees(self, qty, price, side, exec_date) -> dict:
         out = dict(self.fees_fn(qty, price, side, exec_date))
@@ -200,8 +199,13 @@ def check_day_data(market, d, min_bars):
 
 def _recent_bars(market, market_name, code, d):
     bars = market.bars(market_name, code, _shift(d, _RECENT_SPAN_DAYS), d)
-    if bars:
+    if bars and not (len(bars) == 1 and bars[-1].date == d):
         return bars
+    # 门禁23#19（medium，M19）：窗口内只有执行日一根（复牌>60日）时没有前收，
+    # _prev_bar=None 炸 bt_no_prev_close 终止整个回测——「不够再放宽到全历史」
+    # 必须按「是否存在前一根」判定，而非仅按窗口全空。
+    if bars:
+        return market.bars(market_name, code, "0000-00-00", _shift(d, 1)) + bars
     return market.bars(market_name, code, "0000-00-00", d)
 
 

@@ -7,7 +7,7 @@
 
 import os
 
-from core.errors import EnvError  # 门禁 N9：死导入删
+from core.errors import DataError, EnvError  # 门禁23#12：DataError 用于规则缺口 fail-closed
 from core.limit_rules import resolve_limit_pct
 
 _NUM = (int, float)
@@ -34,8 +34,14 @@ def load_risk(path):
     if not isinstance(data, dict):
         raise EnvError(f"risk_config_invalid:{path} 顶层必须为 mapping")
     import math
+    # 门禁23#2（low，L2）：整数语义键收小数会造成下游行为分叉（R3 直接比较 vs
+    # int() 截断），加载期就要求非 bool 整数。
+    _INT_KEYS = {"max_orders_per_day", "confirm_window_s", "risk2_streak_break",
+                 "cooldown_min", "intent_ttl_days"}
     for k, (lo, hi) in _RISK_REQUIRED.items():
         v = data.get(k)
+        if k in _INT_KEYS and isinstance(v, float) and v.is_integer():
+            v = data[k] = int(v)
         if isinstance(v, bool) or not isinstance(v, _NUM) or not math.isfinite(float(v)):
             # 门禁 N8：nan/inf 与任何比较恒 False，此前全部静默过闸
             raise EnvError(f"risk_config_invalid:{path} {k} 必须为有限数值，got {v!r}")
@@ -43,6 +49,8 @@ def load_risk(path):
             raise EnvError(f"risk_config_invalid:{path} {k} 必须 >= {lo}，got {v!r}")
         if hi is not None and v >= hi:
             raise EnvError(f"risk_config_invalid:{path} {k} 必须 < {hi}，got {v!r}")
+        if k in _INT_KEYS and not isinstance(v, int):
+            raise EnvError(f"risk_config_invalid:{path} {k} 必须为整数，got {v!r}")
     profiles = data.get("profiles")
     if not isinstance(profiles, list) or not profiles or not all(isinstance(p, str) and p for p in profiles):
         raise EnvError(f"risk_config_invalid:{path} profiles 必须为非空字符串数组")
@@ -100,15 +108,24 @@ def gate_one(intent, risk_cfg, positions, last_closes, grant, day_orders,
     # R4 板别 main|gem（常量，§4.4）
     checks["R4"] = "pass" if meta_ok and board in ("main", "gem") else "fail"
     # R5 lot（qty 已在 plan 侧整手取整；此处防御性复检）
+    # 门禁23#15（medium，M15）：A股零股必须一次性卖出——卖出不受整手约束，否则
+    # 非整手持仓永卖不掉，违背「降风险单必须放行」的门禁#2 契约。
     lot = intent.lot_size
-    checks["R5"] = "pass" if lot and intent.qty >= lot and intent.qty % lot == 0 else "fail"
+    if getattr(intent, "side", "buy") == "sell":
+        checks["R5"] = "pass" if intent.qty > 0 else "fail"
+    else:
+        checks["R5"] = "pass" if lot and intent.qty >= lot and intent.qty % lot == 0 else "fail"
     # R6 limit_price 带内（market 单恒 pass）；门禁 P20：limit 单缺价 = 非法，不得放行
     if intent.order_type == "limit":
-        ok = (intent.limit_price is not None and bool(intent.band)
+        # 门禁23#3（low，L3）：band 非空≠二元组——1 元素 band 会让下标越界炸闸而非
+        # fail-closed；未知 order_type 也按非法处理（else 此前把一切当 market 放行）。
+        ok = (intent.limit_price is not None and len(intent.band or ()) >= 2
               and intent.band[0] <= intent.limit_price <= intent.band[1])
         checks["R6"] = "pass" if ok else "fail"
-    else:
+    elif intent.order_type == "market":
         checks["R6"] = "pass"
+    else:
+        checks["R6"] = "fail"
     # R7 交易日且未过期
     checks["R7"] = "pass" if is_trading_day and intent.exec_date <= intent.expire_date else "fail"
     # R8 授权上限不得宽于风控硬上限（仅 daily_grant 路径）
@@ -146,16 +163,23 @@ def gate_two(intent, risk_cfg, exec_bar, board, is_st, limit_rules, grant_active
     if not grant_active:
         return {"R13": "fail"}, "circuit_breaker_halted"
     checks["R13"] = "pass"
-    if not board:
-        # 门禁 N35：执行时 meta 缺失 board 不得让 resolve_limit_pct 抛 DataError 逃出，
-        # 按 R4 同因拒绝（板别未知即不可成交判定）
-        return {"R13": "pass", "R4": "fail"}, "board_not_supported"
+    from core.backtest.matching import REJECT_BOARD, SUPPORTED_BOARDS
+    if not board or board not in SUPPORTED_BOARDS:
+        # 门禁 N35：meta 缺失 board 不得让 resolve_limit_pct 抛异常逃出（R4 同因拒绝）。
+        # 门禁23#14（medium，M14）：规则文件覆盖 star/bse 时 gate_two 也必须按 R4 支持集
+        # （matching.SUPPORTED_BOARDS 单一来源）拒绝——闸一 R4 禁的板别不得从闸二漏网。
+        return {"R13": "pass", "R4": "fail"}, REJECT_BOARD
     if exec_bar is None or exec_bar.get("open") is None or exec_bar.get("amount_cents") is None \
             or exec_bar.get("prev_close") is None:
         # fail-closed（A-23）：Feed DEGRADED 且无当日日线 → 拒绝，不退回旧数据
         return {"R13": "pass", "R9": "skip", "R10": "skip", "R11": "skip", "R12": "skip"}, \
             "exec_data_unavailable"
-    pct = resolve_limit_pct(limit_rules, board, is_st, intent.exec_date)
+    try:
+        pct = resolve_limit_pct(limit_rules, board, is_st, intent.exec_date)
+    except DataError:
+        # 门禁23#12（medium，M12）：无匹配规则（规则过期/缺通配项）是数据面缺口的
+        # fail-closed 拒绝，不得让异常逃穿 (checks, reject) 契约、中断整批执行。
+        return {"R13": "pass", "R9": "skip", "R10": "skip", "R11": "skip", "R12": "skip"},             "limit_rule_unavailable"
     # 门禁 P42：涨跌停价一律走 matching.limit_prices（Decimal HALF_UP，M1 单一真相源）——
     # 内建 round() 银行家舍入会在边界一分处让闸二与回测结论相反（违悲观侧原则）
     from core.backtest.matching import limit_prices

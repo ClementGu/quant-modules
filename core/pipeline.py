@@ -233,7 +233,8 @@ def generate_day(market, date, as_of, cfg: PipelineConfig, selector_result,
     combo_gate_allow = []
     for combo in cfg.combos:
         gate_cfg = combo.get("gate")
-        combo_phase = phase if gate_cfg else None
+        # 门禁23#6（low，L6）：与下方 gate_blocked 对齐 is not None——同一判据不两套规则
+        combo_phase = phase if gate_cfg is not None else None
         mark = len(series_recorded)
         combo_signals = run_combo(combo, module_signals, phase=combo_phase, runners=runners, ctx=ctx)
         raw_sources = _combo_raw_sources(combo, module_signals, series_recorded[mark:])

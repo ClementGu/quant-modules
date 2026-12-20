@@ -42,7 +42,7 @@ def stub_fees(slippage=0):
         return {"gross_cents": gross, "commission_cents": comm, "stamp_tax_cents": stamp,
                 "transfer_fee_cents": transfer, "slippage_cents": slippage,
                 "fee_total_cents": sum(parts) if None not in parts else None, "profile_hash": "p1"}
-    return engine.FeeModel(fn, slippage is not None)
+    return engine.FeeModel(fn)
 
 
 class FakeMarket:
@@ -494,6 +494,24 @@ def test_H21_fallback_calendar_head():
         def daily_dates(self, s, e, as_of=None):
             return ["2008-09-19"]
     assert _FallbackCalendarReader(_E()).trading_days("2008-09-01", "2008-09-30") == ["2008-09-19"]
+
+
+def test_M19_recent_bars_prev_after_long_suspend():
+    """门禁23#19：60 日窗内只有执行日一根（长期停牌复牌）必须回落全历史找前收。"""
+    from types import SimpleNamespace as NS
+    from core.backtest.engine import _prev_bar, _recent_bars
+    class _M:
+        def bars(self, m, c, s, e):
+            if e >= "2025-06-02" and s <= "2025-06-02":
+                if e >= "2024-12-01" or s <= "2024-12-01":   # 全历史窗含旧 bar
+                    if s <= "2024-12-01" and e >= "2024-12-01":
+                        return [NS(date="2024-12-01")]
+                    return [NS(date="2024-12-01"), NS(date="2025-06-02")]
+                return []
+            return []
+    bars = _recent_bars(_M(), "sh", "600000", "2025-06-02")
+    assert _prev_bar(bars, "2025-06-02") is not None, bars   # 修复前：窗内仅执行日一根→None
+
 
 
 def main():
