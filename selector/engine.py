@@ -66,7 +66,11 @@ def apply_selector(ctx, cfg: SelectorConfig) -> UniverseResult:
     if not market.trading_days(run_day, run_day, as_of=as_of):
         if not market.trading_days("0000-00-00", "9999-99-99", as_of=data_as_of):
             raise EnvError("trade_calendar_empty: trade_calendar 无任何交易日")
-        raise EnvError(f"as_of_not_trading_day: {run_day} 不是交易日")
+        # 日历不覆盖历史段（数据层 trade_calendar 自 2024-12 起）时，与
+        # engine.resolve_calendar 同法回落 daily_dates：当日有真实 bar 即视为交易日。
+        # 否则 V25「回测支持起点 2008-09-19」的历史窗口会被误杀。两者皆空才判非交易日。
+        if not market.daily_dates(run_day, run_day):
+            raise EnvError(f"as_of_not_trading_day: {run_day} 不是交易日")
 
     counts = {k: 0 for k in _COUNT_KEYS}
     counts["total"] = total
@@ -77,7 +81,24 @@ def apply_selector(ctx, cfg: SelectorConfig) -> UniverseResult:
         non_null_lds = [a.list_date for a in attrs if a.list_date is not None]
         min_ld = min(non_null_lds) if non_null_lds else None
         if min_ld is not None:
-            all_days = market.trading_days(min_ld, run_day, as_of=as_of)
+            # 门禁23#8（low，L8）：ctx.cache（TradingDaysCache）非空即消费——全量日历
+            # 拉一次后切片，消除逐 run 的全量查询；直连与缓存语义等价见 RunCache 注记。
+            _td = getattr(ctx, "cache", None) or market
+            all_days = [str(x)[:10] for x in _td.trading_days(min_ld, run_day, as_of=as_of)]
+            if not all_days:
+                # 门禁#3/#9（high）：日历不覆盖历史段时，listed_days 计数与守卫必须
+                # 同源回落 daily_dates——只放宽守卫不改计数，历史日 pool 会全空。
+                all_days = [str(x)[:10] for x in market.daily_dates(min_ld, run_day, as_of=as_of)]
+            elif all_days[0] > str(min_ld)[:10]:
+                # 门禁23#20（medium，M20）：跨日历起点时底层返回被截断的尾段，
+                # head 必须用 daily_dates 补齐（同 engine._FallbackCalendarReader），
+                # 否则老票上市天数按覆盖段计、整池 filtered_listed。
+                import datetime as _dtm
+                _h_end = (_dtm.date.fromisoformat(all_days[0]) - _dtm.timedelta(days=1)).isoformat()
+                _head = {str(x)[:10] for x in market.daily_dates(min_ld, _h_end, as_of=as_of)
+                         if str(x)[:10] < all_days[0]}
+                if _head:
+                    all_days = sorted(_head | set(all_days))
     bar_map = None
     if cfg.exclude_suspended:
         rows = market.cross_section(run_day, ["market", "code", "volume"], as_of=as_of)

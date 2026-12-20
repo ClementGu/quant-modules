@@ -20,6 +20,15 @@ SCAN_PY_GLOBS = [
     "modules/*/*.py",
     "scripts/run.py",
     "scripts/selector.py",
+    # 第4单（设计 v2.3 §9）：回测与操作层纳入同一套扫描；目录不存在时 glob 为空，规则不生效
+    "core/backtest/*.py",
+    "scripts/backtest.py",
+    "ops/*.py",
+    "ops/adapters/*.py",
+    "scripts/ops.py",
+    # 第4单千问接手：S12/S13 的扫描目录接入（设计 §9；豆包分支只写了 S10/S11/S15）
+    "feed/*.py",
+    "cost/*.py",
 ]
 
 # §7-1：设计原文正则的尾部 \b 在 * 后要求右侧为单词字符，而真实 SQL 的 SELECT * FROM 在 * 后是空格，
@@ -291,6 +300,141 @@ def check_field_contract(files, missing, violations):
     if ddl_cols != fields:
         violations.append(f"DDL sig 列与 field_contract 不一致: {ddl_cols ^ fields}")
 
+    # 第4单（设计 v2.3 §3.9）：每张表主键须在字段表内；回测四表的建表语句须与契约逐列一致
+    for table, spec in contract["tables"].items():
+        table_fields = set(spec.get("fields") or {})
+        if not set(spec.get("pk") or []) <= table_fields:
+            violations.append(f"field_contract {table} 主键不在字段表内: {set(spec['pk']) - table_fields}")
+    m6_path = os.path.join(analytics._MIGRATIONS_DIR, "0006_backtest.sql")
+    if not os.path.isfile(m6_path):
+        missing.append("migrations/0006_backtest.sql")
+        return
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(_read(m6_path))
+    for table in ("bt_run", "bt_day", "bt_trade", "bt_metric"):
+        ddl_cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        spec6 = (contract.get("tables") or {}).get(table)
+        if spec6 is None:   # 门禁 P19：契约缺表/改名 → 明确违规，不再 KeyError 崩栈
+            violations.append(f"field_contract 缺表 {table}（bt 迁移列核对无法进行）")
+            continue
+        contract_cols = set(spec6.get("fields") or {})
+        if ddl_cols != contract_cols:
+            violations.append(f"DDL {table} 列与 field_contract 不一致: {ddl_cols ^ contract_cols}")
+    conn.close()
+
+
+def _calls_named(tree, name):
+    """遍历 tree，产出名为 name 的 ast.Call 节点（循环/异常归属另由
+    _inside_loop_or_try 判定）。门禁26#3：旧 docstring 谎报返回元组。"""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            called = func.attr if isinstance(func, ast.Attribute) else (func.id if isinstance(func, ast.Name) else "")
+            if called == name:
+                yield node
+
+
+def _inside_loop_or_try(tree, target):
+    """target 是否处在循环或「带 except 处理」的 try 内部。
+    门禁26#10：try/finally（无 handler）不存在吞异常重试，不得计入 S11 射程；
+    AsyncFor 同为循环。"""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)) or \
+                (isinstance(node, ast.Try) and node.handlers):
+            for sub in ast.walk(node):
+                if sub is target and sub is not node:
+                    return True
+    return False
+
+
+def check_ops_place_scope(files, missing, violations):
+    """S10：ops/ 内除 adapters/ 外不得出现 place( 调用（下单只能经适配器）。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("ops/") or rel.startswith("ops/adapters/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue  # 语法错误已由 check_clocks 上报
+        if any(True for _ in _calls_named(tree, "place")):
+            violations.append(f"{rel}: S10 操作层直接调用 place(")
+
+
+def check_adapters_no_retry(files, missing, violations):
+    """S11：ops/adapters/ 内不得重试下单：place( 不得在循环或异常处理块内，不得出现 retry 命名。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("ops/adapters/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue
+        for call in _calls_named(tree, "place"):
+            if _inside_loop_or_try(tree, call):
+                violations.append(f"{rel}: S11 place( 位于循环或异常处理块内（疑似重试）")
+        for node in ast.walk(tree):
+            names = [getattr(node, "name", None), getattr(node, "id", None),
+                     getattr(node, "attr", None)]                      # self.retry=0 形态
+            if isinstance(node, ast.keyword):
+                names.append(node.arg)                                 # place(retry=…) 形态
+            if isinstance(node, ast.arg):
+                names.append(node.arg)                                 # def place(…, retry=0) 形参
+            hit = [n for n in names if isinstance(n, str) and "retry" in n.lower()]
+            if hit:
+                violations.append(f"{rel}: S11 适配器出现 retry 命名 {hit[0]!r}")
+
+
+def check_backtest_no_reader_wrap(files, missing, violations):
+    """S15：core/backtest/ 内不得包装行情读取器并改写读取起始日期（回测必须读到起点之前的历史）。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("core/backtest/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue
+        # 门禁26#22/#2：daily_dates 同为 reader 协议带 start 的方法（clamp 一样截历史）；
+        # 模块级同名函数（def bars(start,...) 包装）同扫；self.start=… 属性目标命中。
+        _READER_FNS = ("bars", "cross_section", "trading_days", "daily_dates")
+        tree0 = ast.parse(_read(f))
+        fns = [(getattr(c, "name", "?"), g)
+               for c in (n for n in ast.walk(tree0) if isinstance(n, ast.ClassDef))
+               for g in c.body] + \
+              [("<module>", n) for n in ast.iter_child_nodes(tree0)
+               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for owner, fn in fns:
+            if not (isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and fn.name in _READER_FNS):   # 门禁 P35：async def 同扫
+                continue
+            args = {a.arg for a in list(fn.args.args) + list(fn.args.posonlyargs)
+                    + list(fn.args.kwonlyargs)}   # 门禁 P4：kw-only/pos-only 形参同扫
+            if "start" not in args:
+                continue
+
+            def _hits_start(tg):
+                if isinstance(tg, ast.Name):
+                    return tg.id == "start"
+                if isinstance(tg, ast.Attribute):   # self.start = … 同样改写起点
+                    return tg.attr == "start"
+                if isinstance(tg, (ast.Tuple, ast.List)):   # start, end = … 元组目标
+                    return any(_hits_start(e) for e in tg.elts)
+                return False
+            for node in ast.walk(fn):
+                tgs = []
+                if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                    tgs = node.targets if isinstance(node, ast.Assign) else [node.target]
+                elif isinstance(node, ast.NamedExpr):              # (start := …)
+                    tgs = [node.target]
+                elif isinstance(node, (ast.For, ast.AsyncFor)):    # for start in …
+                    tgs = [node.target]
+                elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+                    tgs = [node.optional_vars]
+                if any(_hits_start(t) for t in tgs):
+                    tag = fn.name if owner == "<module>" else f"{owner}.{fn.name}"
+                    violations.append(f"{rel}: S15 {tag} 改写了读取起始日期 start")
 
 def check_hardcoded(files, missing, violations):
     for f in files:
@@ -303,6 +447,91 @@ def check_hardcoded(files, missing, violations):
             violations.append(f"{_relpath(f)}: 硬编码端口")
 
 
+def check_feed_no_raw_persist(files, missing, violations):
+    """S12：fetch 原始结果变量直接流入 execute/print → 拦（必须先过清洗/映射）。
+
+    门禁26#19：污点集按 FunctionDef 作用域独立收集与检查——跨函数同名不误伤；
+    模块级语句视为独立作用域。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("feed/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue
+        scopes = [n for n in ast.walk(tree)
+                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for scope in scopes:
+            tainted = set()
+            for node in ast.walk(scope):
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) \
+                        and isinstance(node.value.func, ast.Attribute) and node.value.func.attr == "fetch":
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            tainted.add(t.id)
+            if not tainted:
+                continue
+            for node in ast.walk(scope):
+                if not isinstance(node, ast.Call):
+                    continue
+                fn_ = node.func
+                fname = fn_.attr if isinstance(fn_, ast.Attribute) else getattr(fn_, "id", None)
+                if fname not in ("execute", "print"):
+                    continue
+
+                def _flat(xs):
+                    for x in xs:
+                        if isinstance(x, (ast.Tuple, ast.List)):
+                            yield from _flat(x.elts)
+                        else:
+                            yield x
+                args = list(_flat(list(node.args) + [kw.value for kw in node.keywords]))
+                if any(isinstance(a, ast.Name) and a.id in tainted for a in args):
+                    hit = [a for a in args if isinstance(a, ast.Name) and a.id in tainted][0]
+                    violations.append(f"{rel}: S12 fetch 原始 bar {hit.id!r} 直接流入 {fname}(")
+                    break
+
+
+def check_cost_no_rate_literals(files, missing, violations):
+    """S13：cost/ 内「费率语义位」出现 0<v<1 字面量 → 拦；费率只能来自 profile。
+    门禁26#18：此前任意 (0,1) 浮点全拦——容差 1e-9、对半比 0.5 等合法常量误伤。
+    收窄：仅赋值目标名/关键字名/函数形参默认值名含 rate 时才判定。"""
+    for f in files:
+        rel = _relpath(f).replace(os.sep, "/")
+        if not rel.startswith("cost/"):
+            continue
+        try:
+            tree = ast.parse(_read(f))
+        except SyntaxError:
+            continue
+        def _lit01(v):
+            return isinstance(v, ast.Constant) and isinstance(v.value, float) and 0 < v.value < 1
+        for node in ast.walk(tree):
+            hits = []
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and "rate" in t.id.lower() for t in node.targets) \
+                    and _lit01(node.value):
+                hits.append(node.value.value)
+            elif isinstance(node, ast.keyword) and "rate" in (node.arg or "").lower() \
+                    and _lit01(node.value):
+                hits.append(node.value.value)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                a = node.args
+                names = [x.arg for x in list(a.args) + list(a.kwonlyargs)]
+                dflt = list(a.defaults) + [x for x in a.kw_defaults if x is not None]
+                off = len(names) - len(a.defaults)
+                for i_, nm in enumerate(names):
+                    k = i_ - off
+                    if "rate" in nm.lower() and 0 <= k < len(a.defaults) and _lit01(a.defaults[k]):
+                        hits.append(a.defaults[k].value)
+                for nm, dv in zip(a.kwonlyargs, a.kw_defaults):
+                    if "rate" in nm.arg.lower() and dv is not None and _lit01(dv):
+                        hits.append(dv.value)
+            for v in hits:
+                violations.append(f"{rel}: S13 费率语义位出现字面量 {v!r}（费率一律来自 cost_profile）")
+
+
 CHECKS = [
     check_select_star,
     check_clocks,
@@ -312,6 +541,12 @@ CHECKS = [
     check_module_yaml,
     check_field_contract,
     check_hardcoded,
+    # 第4单（设计 v2.3 §9）S10 / S11 / S15；S14 由 check_clocks 覆盖新增的扫描目录
+    check_ops_place_scope,
+    check_adapters_no_retry,
+    check_backtest_no_reader_wrap,
+    check_feed_no_raw_persist,
+    check_cost_no_rate_literals,
 ]
 
 

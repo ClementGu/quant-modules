@@ -1,0 +1,19 @@
+# 历史费率版（设计 v2.3 V25 / §7.1.2）：2008-09-19 起印花税单边改 1‰（财税〔2008〕104号，[实测-公开]），
+# 其余字段与现版同值（佣金/过户费按主人交割单口径外推 [推断]，只作回测相对排序用）。
+version: 1
+effective_from: "2008-09-19"
+commission:
+  rate: 0.00025
+  min_fee_cents: 500
+stamp_tax:
+  sell_rate: 0.001
+transfer_fee:
+  rate: 0.00001
+slippage:
+  mode: none
+  tiers: []
+evidence:
+  stamp_tax: "财政部/国税总局 2008-09-19 单方征收 1‰（公开规则）"
+  commission: "[推断] 沿用现版口径"
+  transfer_fee: "[推断] 沿用现版口径"
+  slippage: null

@@ -10,6 +10,8 @@
 
 from decimal import Decimal, ROUND_HALF_UP
 
+from core.errors import DataError
+
 
 def round_half_up(x):
     """ROUND_HALF_UP（.5 进位）取整到分（int cents），避免银行家舍入。
@@ -35,9 +37,9 @@ def _slippage_bps(tiers, gross_cents):
 def compute_fees(qty, price, side, profile):
     """返回各费用分量（分币 int；未知项 None）。side ∈ {'buy','sell'}。"""
     if side not in ("buy", "sell"):
-        raise ValueError(f"side 必须为 buy|sell，got {side!r}")
+        raise DataError(f"fee_side_invalid: side 必须为 buy|sell，got {side!r}")
     if qty <= 0:
-        raise ValueError(f"qty 必须 > 0，got {qty!r}")
+        raise DataError(f"fee_qty_invalid: qty 必须 > 0，got {qty!r}")
 
     gross = round_half_up(Decimal(str(qty)) * Decimal(str(price)) * 100)
 

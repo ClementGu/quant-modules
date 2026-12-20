@@ -1,0 +1,26 @@
+# 回测配置样例（第4单设计 v2.3 §3.2）。运行：python3 scripts/backtest.py --market-db <p> --analytics-db <p> \
+#   --config backtest.yaml --start 2008-09-19 --end <日期>
+# 除 name 外全部字段必填；路径一律相对仓库根。
+# 注意：下方资金、仓位、持有天数、止盈止损均为【示例值】，只用于跑通链路与测试，待主人确认后再作为正式参数。
+name: trend_only_sample
+version: 1
+combo_id: trend_only                      # 必须是 combos/ 目录下已定义的组合 id
+selector_config: selector/universe.backtest.yaml   # 回测用筛选配置（不按 ST 时点筛选）
+capital_initial_cents: 1500000             # 初始资金，单位分（示例：1.5 万元）
+sizing:
+  mode: fixed_pct                          # 首版唯一支持的仓位模式
+  position_pct: 0.2                        # 单笔上限 = 上一日总资产 × 该比例
+  max_positions: 5                         # 同时持有的最大只数
+  lot_size: 100                            # 一手的股数，数量向下取整到整手
+execution:
+  fill_price: next_open                    # 首版唯一支持的成交价：下一交易日开盘价
+  max_order_amount_cents: 1000000          # 单笔成交额上限，单位分
+  participation_max: 0.1                   # 成交额不超过当日该票成交额的比例
+  one_price_bar_unfillable: true           # 开盘价等于涨停价则视为买不到（只支持 true）
+exit:
+  hold_days_max: 3                         # 最长持有的交易日数，到期卖出
+  stop_loss_pct: 0.05                      # 收盘相对买入价跌幅达到该比例则卖出；填 null 表示不启用
+  take_profit_pct: null                    # 收盘相对买入价涨幅达到该比例则卖出；填 null 表示不启用
+cost_profile: cost                         # 费率配置目录，内含 cost_profile*.yaml
+dq:
+  min_bars_per_day: 100                    # 任一交易日全市场 bar 数低于该值即中止回测

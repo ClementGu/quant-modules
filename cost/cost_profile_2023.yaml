@@ -1,0 +1,18 @@
+# 历史费率版（设计 v2.3 V25）：2023-08-28 起证券交易印花税减半至 0.05%（公告 2023 年第39号，[实测-公开]）。
+version: 1
+effective_from: "2023-08-28"
+commission:
+  rate: 0.00025
+  min_fee_cents: 500
+stamp_tax:
+  sell_rate: 0.0005
+transfer_fee:
+  rate: 0.00001
+slippage:
+  mode: none
+  tiers: []
+evidence:
+  stamp_tax: "财政部/税务总局 2023-08-28 减半至 0.05%（公开规则）"
+  commission: "[推断] 沿用现版口径"
+  transfer_fee: "[推断] 沿用现版口径"
+  slippage: null

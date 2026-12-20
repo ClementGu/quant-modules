@@ -307,6 +307,86 @@ class AnalyticsStore:
             )
         return cur.lastrowid
 
+    # ---- 回测（第4单设计 v2.2 §3.9~§3.10）----
+
+    @_wrap_sqlite
+    def allocate_bt_id(self, start: str, end: str) -> str:
+        """Q8：BEGIN IMMEDIATE 内 seq = MAX(seq)+1 占位；只增不回填、允许缺口。bt_seq 无状态/租约列。"""
+        scope = f"{start}:{end}"
+        conn = sqlite3.connect(self.db_path, timeout=3.0)
+        try:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower():
+                    raise EnvError(f"lock_timeout: {e}")
+                raise
+            try:
+                seq = (conn.execute("SELECT MAX(seq) FROM bt_seq WHERE scope=?", (scope,)).fetchone()[0] or 0) + 1
+                conn.execute("INSERT INTO bt_seq (scope, seq) VALUES (?, ?)", (scope, seq))
+                conn.execute("COMMIT")
+                return f"bt-{start}-{end}-{seq:04d}"
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.close()
+
+    @_wrap_sqlite
+    def write_backtest_bundle(self, run, days, trades, metric):
+        """§3.10：bt_run / bt_day / bt_trade / bt_metric 单事务写入，任一失败整批回滚。
+
+        run: bt_run 各列的 dict；days / trades: 引擎产出的行对象；metric: compute_metrics 的 dict（不含 bt_id）。
+        """
+        bt_id = run["bt_id"]
+        days = list(days)   # 门禁 N2：校验循环 + executemany 双消费，生成器入参会静默蒸发
+        # 门禁 P29：bt_run/bt_day 的 degraded_reasons_json 与 sig 路径同规（C-v3.2-10），
+        # 进事务前校验，非法不再可能落库。
+        self._validate_degraded_reasons_json(run["degraded_reasons_json"])
+        for d in days:
+            self._validate_degraded_reasons_json(d.degraded_reasons_json)
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO bt_run (bt_id, code_version, bt_params_hash, combo_id, combo_hash, "
+                "bt_universe_agg_hash, limit_rules_hash, cost_profile_hash, data_as_of, start_date, "
+                "end_date, status, degraded_reasons_json, cost_complete, capital_initial_cents, "
+                "capital_final_cents, started_at, finished_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                tuple(run[k] for k in (
+                    "bt_id", "code_version", "bt_params_hash", "combo_id", "combo_hash",
+                    "bt_universe_agg_hash", "limit_rules_hash", "cost_profile_hash", "data_as_of",
+                    "start_date", "end_date", "status", "degraded_reasons_json", "cost_complete",
+                    "capital_initial_cents", "capital_final_cents", "started_at", "finished_at")),
+            )
+            cols = ("date", "cash_cents", "market_value_cents", "equity_cents", "n_positions", "n_signals",
+                    "n_orders", "n_fills", "n_rejected", "n_signals_dup", "phase", "gate_blocked",
+                    "inputs_hash", "degraded_reasons_json")
+            self._conn.executemany(
+                f"INSERT INTO bt_day (bt_id, {', '.join(cols)}) VALUES ({', '.join('?' * (len(cols) + 1))})",
+                [(bt_id,) + tuple(getattr(r, c) for c in cols) for r in days],
+            )
+            tcols = ("trade_id", "market", "code", "side", "signal_date", "exec_date", "qty", "price",
+                     "amount_cents", "commission_cents", "stamp_tax_cents", "transfer_fee_cents",
+                     "slippage_cents", "exit_reason", "status", "reject_reason", "score",
+                     "signal_inputs_hash")
+            self._conn.executemany(
+                f"INSERT INTO bt_trade (bt_id, {', '.join(tcols)}) VALUES "
+                f"({', '.join('?' * (len(tcols) + 1))})",
+                [(bt_id,) + tuple(getattr(t, c) for c in tcols) for t in trades],
+            )
+            # 门禁 P9：与 bt_run/bt_day/bt_trade 同法固定列元组——列名不再从 dict
+            # 顺序插值（顺序不稳定 + 注入面），缺键直接 KeyError 暴露而非静默少列。
+            mcols = ("n_days", "n_orders", "n_fills", "n_rejected", "n_closed",
+                     "total_return_pct", "annualized_return_pct", "max_drawdown_pct",
+                     "max_dd_peak", "max_dd_end", "sharpe_annualized", "win_rate",
+                     "avg_win_pct", "avg_loss_pct", "profit_factor", "avg_hold_days",
+                     "turnover_total", "total_fee_cents", "by_year_json", "relative_rank_only")
+            self._conn.execute(
+                f"INSERT INTO bt_metric (bt_id, {', '.join(mcols)}) VALUES "
+                f"({', '.join('?' * (len(mcols) + 1))})",
+                (bt_id,) + tuple(metric[k] for k in mcols),
+            )
+
     # ---- 调度器辅助（seq 分配 / gate 读 phase / 孤儿清理，详设 v3.2.6 §6.1）----
 
     @_wrap_sqlite
