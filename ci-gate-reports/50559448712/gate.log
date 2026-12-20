@@ -1,0 +1,771 @@
+▸ base=main
+open-code-review v1.14.3 (f6379f71) linux/amd64
+built at: 2026-11-24T08:10:10Z
+https://github.com/alibaba/open-code-review
+▸ 判定脚本来自 origin/main
+▸ provider=deepseek model=deepseek-reasoner（key 由环境变量注入）
+▸ mode=review --from origin/main
+[ocr] 41 file(s) changed, reviewing 34 in /home/runner/work/quant-modules/quant-modules
+[ocr] Skipping tests/test_backtest.py — filtered by path/extension rules
+[ocr] Skipping tests/test_core.py — filtered by path/extension rules
+[ocr] Skipping tests/test_feed.py — filtered by path/extension rules
+[ocr] Skipping tests/test_ops.py — filtered by path/extension rules
+[ocr] Skipping tests/test_pipeline.py — filtered by path/extension rules
+[ocr] Skipping tests/test_selector.py — filtered by path/extension rules
+[ocr] Skipping tests/test_selfcheck.py — filtered by path/extension rules
+[ocr] Filtered 7 file(s) by include/exclude rules
+[ocr] estimated cost: ~34 file(s), est. 1.0M input + 180K output ≈ 1.2M total tokens (rough; agent tool-use inflates this — actual reported after run)
+[ocr] token budget: 14.0M (dispatch stops once exceeded)
+[ocr] Skipping plan phase for group "cost/cost_profile_2008.yaml,cost/cost_profile_2023.yaml,cost/model.py,cost/profile.py" (4 file(s), max 19 lines, total 49 lines)
+[ocr]   ▶ file_read file_path=cost/model.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=cost/profile.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=compute_fees
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_find query_name=cost_profile
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ file_read file_path=tests/test_cost.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=cost/cost_profile.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=except ValueError
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=fee_side_invalid
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=scripts/backtest.py start_line=55 end_line=120
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=load_profiles
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=cost_profile
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=tests/test_backtest.py start_line=140 end_line=220
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py start_line=455 end_line=500
+[ocr]   ✔ file_read (2ms)
+[ocr] Plan completed for group "contracts/analytics/field_contract.yaml,core/analytics.py"
+[ocr]   ▶ code_search search_text=except QuantError
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[core/backtest/] search_text=DataError
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=120 file_path=core/analytics.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0006_backtest.sql
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=def _validate_degraded_reasons_json
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read start_line=250 end_line=420 file_path=core/analytics.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read end_line=180 file_path=core/analytics.py start_line=120
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[core/backtest/engine.py] search_text=degraded_reasons_json
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[core/backtest/] search_text=write_backtest_bundle|allocate_bt_id
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=core/backtest/engine.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=write_backtest_bundle|allocate_bt_id
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[scripts/selfcheck.py] search_text=cost
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[scripts/selfcheck.py] search_text=core.errors
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=scripts/backtest.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read start_line=20 end_line=120 file_path=scripts/selfcheck.py
+[ocr]   ✔ file_read (2ms)
+[ocr] Plan completed for group "scripts/selfcheck.py"
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=cost/model.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=cost/profile.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=feed/router.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=feed/config.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=feed/source.py
+[ocr]   ✔ file_read (1ms)
+[ocr] Round 1/2 added no new findings for group "cost/cost_profile_2008.yaml,cost/cost_profile_2023.yaml,cost/model.py,cost/profile.py"; stopping early
+[ocr]   ▶ file_read file_path=migrations/0007_ops_auth.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/backtest/metrics.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=field_contract
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read end_line=350 file_path=scripts/selfcheck.py start_line=255
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=60 file_path=contracts/analytics/field_contract.yaml start_line=1
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0006_backtest.sql
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=ops/adapters/base.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=ops/adapters/dry_run.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=place(
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[cost/] search_text=0\.\d+ use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[ops/adapters/] search_text=retry
+[ocr]   ✔ code_search (1ms)
+[ocr]   ▶ code_search search_text=def _wrap_sqlite
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read "core/errors.py"
+[ocr]   ✔ file_read (0s)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (2ms)
+[ocr] Plan completed for group "migrations/0007_ops_auth.sql,ops/__init__.py,ops/adapters/__init__.py,ops/adapters/base.py,ops/adapters/dry_run.py,ops/auth.py"
+[ocr]   ▶ file_read file_path=core/backtest/engine.py
+[ocr]   ✔ file_read (3ms)
+[ocr]   ▶ code_search search_text=select \* use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[feed/] search_text=fetch\(
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=amount_cents file_patterns=[ops/ scripts/ops.py core/]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=risk1_json file_patterns=[ops/ scripts/ops.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=audit_log file_patterns=[migrations/]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=180 file_path=ops/plan.py start_line=80
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=120 file_path=migrations/0001_analytics.sql start_line=85
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=30 file_path=migrations/0002_audit_log_pk.sql start_line=1
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[scripts/ops.py ops/] use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[scripts/ops.py] search_text=def clock|lambda: |datetime|isoformat|commit use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=430 file_path=scripts/ops.py start_line=160
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=519 file_path=core/analytics.py start_line=400
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=160 file_path=scripts/ops.py start_line=100
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[scripts/ops.py scripts/run.py core/] use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search use_perl_regexp=true file_patterns=[ops/risk.py ops/risk.yaml]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=def system_now
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[scripts/ops.py] search_text=clock
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=write_backtest_bundle side=new
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=bt_seq
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=75 file_path=core/context.py start_line=55
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_backtest.py start_line=330 end_line=440
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=536 file_path=scripts/selfcheck.py start_line=493
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/backtest/matching.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=now\(
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=today\(
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml start_line=60 end_line=198
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=222 file_path=ops/plan.py start_line=180
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=207 file_path=ops/risk.py start_line=140
+[ocr]   ✔ file_read (2ms)
+[ocr] Plan completed for group "feed/config.py,feed/router.py,feed/source.py,migrations/0008_feed.sql"
+[ocr]   ▶ file_read end_line=360 file_path=feed/router.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=100 file_path=feed/config.py start_line=1
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=feed/source.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=migrations/0008_feed.sql
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read end_line=487 file_path=feed/router.py start_line=356
+[ocr]   ✔ file_read (5ms)
+[ocr]   ▶ file_read end_line=202 file_path=feed/config.py start_line=100
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[ops/ scripts/ops.py] search_text=INSERT INTO|SELECT .* FROM|UPDATE  use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_find query_name=cost/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=feed/
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ code_search search_text=[0-9]\.[0-9] use_perl_regexp=true file_patterns=[cost/*.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=execute\( file_patterns=[feed/*.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[feed/*.py] search_text=execute(
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[feed/*.py] search_text=fetch(
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[feed/*.py] search_text=print(
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[cost/*.py] search_text=[0-9]+\.[0-9]+ use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=row_factory
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read end_line=60 file_path=ops/auth.py start_line=1
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=degraded_json_invalid
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[tests/] search_text=P29|N2
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=time(
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=random.
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=127.0.0.1
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=select *
+[ocr]   ✔ code_search (2ms)
+[ocr] Plan completed for group "core/pipeline.py,core/positions_hash.py,scripts/run.py,selector/engine.py"
+[ocr]   ▶ code_search file_patterns=[*.py] search_text=migrations
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_find query_name=migrat
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=combos/dsl.py
+[ocr]   ✔ file_find (1ms)
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/analytics.py start_line=40 end_line=130
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_feed.py start_line=40 end_line=120
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read end_line=140 file_path=selector/engine.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=scripts/run.py
+[ocr]   ✔ file_read (1ms)
+[ocr] Round 1/2 added no new findings for group "contracts/analytics/field_contract.yaml,core/analytics.py"; stopping early
+[ocr]   ▶ file_read end_line=160 file_path=ops/auth.py start_line=60
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/backtest/engine.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[modules/] search_text=ctx.logger
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=datetime
+[ocr]   ✔ code_search (6ms)
+[ocr]   ▶ code_search search_text=time.time
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=raise sqlite3
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search text=INSERT INTO exec_audit search_text=INSERT INTO exec_audit
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=exec_audit|auth_grant|auth_intent file_patterns=[scripts/ ops/ core/]
+[ocr]   ✔ code_search (2ms)
+[ocr] Round 1/2 added no new findings for group "feed/config.py,feed/router.py,feed/source.py,migrations/0008_feed.sql"; stopping early
+[ocr]   ▶ code_search search_text=def abandon_run
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=selector_cfg use_perl_regexp=false
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[tests/] search_text=grant_transition|intent_transition|HALTED use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[ops/*.py ops/adapters/*.py scripts/ops.py] search_text=place
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[core/backtest/*.py] search_text=start =
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=_ = start file_patterns=[core/backtest/*.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=limit_rules_hash
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=core/analytics.py start_line=495 end_line=560
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[core/backtest/*.py] search_text=def (bars|cross_section|trading_days) use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[cost/*.py] search_text=e-|\.\d use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr] Plan completed for group "ops/plan.py,ops/positions.py,ops/positions.yaml,ops/risk.py,ops/risk.yaml,scripts/ops.py"
+[ocr]   ▶ file_read file_path=ops/auth.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/backtest/matching.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=scripts/backtest.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=tests/test_pipeline.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr] Plan completed for group "backtest.yaml,core/backtest/config.py,core/backtest/engine.py,core/backtest/matching.py,core/backtest/metrics.py,migrations/0006_backtest.sql,scripts/backtest.py"
+[ocr]   ▶ file_read file_path=cost/model.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[core/context.py core/*.py] search_text=def trading_days
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[core/pipeline.py] search_text=combo_rows
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=220 file_path=core/context.py start_line=140
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=280 file_path=core/pipeline.py start_line=200
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=ops/positions.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=migrations/0006_backtest.sql
+[ocr]   ✔ file_read (5ms)
+[ocr]   ▶ file_read file_path=ops/adapters/dry_run.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=ops/adapters/base.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[*.sql] search_text=CREATE TABLE IF NOT EXISTS audit_log
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=scripts/ops.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=sig_combo use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=def trading_days
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=def system_now
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=migrations/0001_analytics.sql start_line=80 end_line=130
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=.now
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=.today
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=/Users/|/home/|/root/ use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=90 file_path=migrations/0001_analytics.sql start_line=55
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read end_line=200 file_path=core/context.py start_line=150
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=tests/test_ops.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=audit_log file_patterns=[*.sql]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=ops/plan.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=tests/test_ops.py start_line=500
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0002_audit_log_pk.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=def system_now
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read end_line=75 file_path=core/context.py start_line=45
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read start_line=165 end_line=200 file_path=combos/dsl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=320 file_path=combos/dsl.py start_line=290
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read end_line=300 file_path=core/analytics.py start_line=140
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/pipeline.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read end_line=140 file_path=core/context.py start_line=1
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[core/analytics.py] search_text=def write_backtest_bundle
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=def allocate_bt_id file_patterns=[core/analytics.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[core/pipeline.py] search_text=def discover_modules
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=core/analytics.py start_line=290 end_line=430
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read end_line=200 file_path=core/pipeline.py start_line=1
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[core/*.py selector/*.py] search_text=def apply_selector
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=selector/engine.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/context.py start_line=216
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=ops/risk.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=ops/risk.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_find query_name=combos/dsl.py
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ code_search search_text=def run_combo
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=combos/dsl.py start_line=200
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_find query_name=combos/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=combos/dip_with_gate.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=combos/trend_only.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=scripts/run.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[core/signal.py] search_text=def canonical_json
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=core/positions_hash.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[core/signal.py] search_text=def is_valid_date use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=90 file_path=core/signal.py start_line=1
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ code_search search_text=exec_audit
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ code_search search_text=auth_grant
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read_diff
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ file_read end_line=200 file_path=contracts/analytics/field_contract.yaml start_line=100
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=sharpe
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[core/backtest/*.py scripts/backtest.py] search_text=positions_hash
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=migrations/0007_ops_auth.sql
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/positions_hash.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[core/analytics.py] search_text=_validate_degraded_reasons_json
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read start_line=1 end_line=150 file_path=core/context.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[*.sql] search_text=auth_intent
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=migrations/0008_feed.sql
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[modules/] search_text=ctx.cache
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=core/signal.py start_line=1
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=backtest file_patterns=[scripts/selfcheck.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_find query_name=combos
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search search_text=combo_id use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[ops/*.py] search_text=place
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[ops/adapters/*.py] search_text=retry
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[cost/*.py] search_text=\b0\.\d+|\b\d+e-\d+ use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[core/backtest/*.py] search_text=\bstart\s*=|for start|:= use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[feed/*.py] search_text=fetch
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[feed/*.py] search_text=execute
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py start_line=493
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=tests/test_ops.py start_line=150 end_line=330
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read end_line=686 file_path=tests/test_ops.py start_line=330
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/limit_rules.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[selector/config.py] search_text=exclude_st
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=write_combo
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[*.sql] search_text=TEXT PRIMARY KEY
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[*.sql] search_text=PRIMARY KEY
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=cost/profile.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[modules/] search_text=ctx.clock
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_find query_name=universe.backtest.yaml
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ code_search file_patterns=[combos/*.yaml] search_text=combo_id
+[ocr]   ✔ code_search (1ms)
+[ocr]   ▶ code_search search_text=def canonical_json
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=core/signal.py start_line=30 end_line=60
+[ocr]   ✔ file_read (1ms)
+[ocr] Round 1/2 added no new findings for group "core/pipeline.py,core/positions_hash.py,scripts/run.py,selector/engine.py"; stopping early
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=select \*
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read_diff path_array=[scripts/selfcheck.py]
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ code_search search_text=\b(now|time)\( use_perl_regexp=true
+[ocr]   ✔ code_search (5ms)
+[ocr]   ▶ code_search search_text=executescript
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=170 file_path=core/analytics.py start_line=100
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/backtest/config.py start_line=1 end_line=20
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=migrations/0006_backtest.sql
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=migrations/0007_ops_auth.sql
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=migrations/0008_feed.sql
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=executescript
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read end_line=140 file_path=core/analytics.py start_line=50
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=selfcheck
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=backtest.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read end_line=536 file_path=scripts/ops.py start_line=495
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=tests/test_selfcheck.py start_line=230
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[contracts/analytics/field_contract.yaml] search_text=bt_metric
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml start_line=60 end_line=130
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[core/*.py] search_text=_MIGRATIONS_DIR
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=tests/test_selfcheck.py start_line=1
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=single_max_cents
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[core/module.py] search_text=warmup_days
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=warmup file_patterns=[scripts/selfcheck.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=60 file_path=core/errors.py start_line=1
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read end_line=470 file_path=scripts/selfcheck.py start_line=370
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=grant_breach
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=391 file_path=core/backtest/engine.py start_line=240
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[core/*.py core/**/*.py] use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=cost/cost_profile_2008.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=cost/cost_profile_2023.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read end_line=62 file_path=contracts/analytics/field_contract.yaml start_line=28
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search search_text=__doc__
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search file_patterns=[scripts/selfcheck.py] search_text=docstring
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_find query_name=docs
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ code_search search_text=cooled_down
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=sqlite3
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=except
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_find query_name=.md
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ file_find query_name=docs/
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ file_read end_line=100 file_path=core/analytics.py start_line=1
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read file_path=selector/universe.backtest.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=ops/auth.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=migrations/0007_ops_auth.sql
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read file_path=core/limit_rules.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/backtest/matching.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/context.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=scripts/selfcheck.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=sig_combo
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read end_line=90 file_path=migrations/0001_analytics.sql start_line=40
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=tests/test_ops.py
+[ocr]   ✔ file_read (1ms)
+[ocr] Round 2/2 added no new findings for group "migrations/0007_ops_auth.sql,ops/__init__.py,ops/adapters/__init__.py,ops/adapters/base.py,ops/adapters/dry_run.py,ops/auth.py"; stopping early
+[ocr]   ▶ file_read file_path=tests/test_ops.py start_line=500
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=ops/adapters/dry_run.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=ops/adapters/base.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=backtest.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/backtest/config.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/positions_hash.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=out of the .pack
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=core/pipeline.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read start_line=1 end_line=220 file_path=core/context.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/limit_rules.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/signal.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=core/errors.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=cost/profile.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=cost/model.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read_diff path_array=[core/analytics.py selector/engine.py]
+[ocr]   ✔ file_read_diff (0s)
+[ocr]   ▶ file_read file_path=core/analytics.py limit=150
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=core/positions_hash.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=combos/dsl.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=243 file_path=core/context.py start_line=218
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=selector/engine.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search use_perl_regexp=true
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=degraded_reasons file_patterns=[core/ scripts/ ops/] use_perl_regexp=false
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=tests/test_backtest.py
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[modules/ combos/] search_text=warmup_days
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=541 file_path=tests/test_backtest.py start_line=499
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ code_comment
+[ocr]   ✔ code_comment (0s)
+[ocr]   ▶ file_read end_line=135 file_path=core/analytics.py start_line=100
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_path_pattern=[migrations/0006_backtest.sql] search_text=bt_seq|bt_run|bt_day|bt_trade|bt_metric
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search use_perl_regexp=true file_patterns=[core/analytics.py] search_text=def __init__|def close|def apply_migrations
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ file_read file_path=cost/cost_profile_2023.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=cost/cost_profile_2008.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[migrations/] search_text=CREATE TABLE IF NOT EXISTS daily_kline
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[migrations/] search_text=daily_kline
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=rules/limit_rules.yaml
+[ocr]   ✘ file_read failed: file "rules/limit_rules.yaml" not found: git show 113da0cbff0701d2dcdcb66a33c687d18562c829:rules/limit_rules.yaml: exit status 128: fatal: path 'rules/limit_rules.yaml' does not exist in '113da0cbff0701d2dcdcb66a33c687d18562c829'
+
+[ocr]   ▶ file_read file_path=selector/config.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=limit_rules.yaml
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=universe.backtest.yaml
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ file_find query_name=limit_rules
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ code_search file_patterns=[scripts/run.py] search_text=limit_rules.yaml
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read file_path=core/module.py
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[scripts/run.py] search_text=except Exception
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[scripts/run.py] search_text=except QuantError|except Exception as e use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_find query_name=core/backtest/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=core/__init__.py
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=ops/__init__.py
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ file_read file_path=core/analytics.py start_line=30 end_line=85
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_find query_name=__init__.py
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=combos/
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_read file_path=selector/universe.backtest.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ code_search file_patterns=[scripts/selfcheck.py] search_text=__init__.py
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_find query_name=design
+[ocr]   ✔ file_find (2ms)
+[ocr]   ▶ file_find query_name=docs/
+[ocr]   ✔ file_find (1ms)
+[ocr]   ▶ code_search search_text=bt_universe_agg_hash
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=rules_hash_by_date
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search file_patterns=[contracts/analytics/field_contract.yaml] search_text=bt_
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=contracts/analytics/field_contract.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[modules/*/module.yaml] search_text=^id: use_perl_regexp=true
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[scripts/run.py] search_text=discover_modules
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=320 file_path=scripts/run.py start_line=120
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=bt_ file_patterns=[scripts/selfcheck.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=0006 file_patterns=[scripts/selfcheck.py]
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=340 file_path=scripts/selfcheck.py start_line=290
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=seq
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search file_patterns=[core/pipeline.py] search_text=class TradingDaysCache
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ file_read end_line=130 file_path=core/pipeline.py start_line=60
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read end_line=280 file_path=core/pipeline.py start_line=130
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search file_patterns=[modules/] use_perl_regexp=true
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read file_path=scripts/run.py start_line=1 end_line=120
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search use_perl_regexp=true file_patterns=[modules/trend/impl.py modules/dip/impl.py] search_text=ctx.date|bars|continue|for code
+[ocr]   ✔ code_search (2ms)
+[ocr]   ▶ code_search search_text=\.combo_rows|cost_complete is|\.cost_complete
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=cost_complete|combo_rows
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ code_search search_text=combo_rows
+[ocr]   ✔ code_search (4ms)
+[ocr] Token budget exceeded (used 14158002 > budget 14000000) for backtest.yaml,core/backtest/config.py,core/backtest/engine.py,core/backtest/matching.py,core/backtest/metrics.py,migrations/0006_backtest.sql,scripts/backtest.py.
+[ocr] Round 2/2 added no new findings for group "backtest.yaml,core/backtest/config.py,core/backtest/engine.py,core/backtest/matching.py,core/backtest/metrics.py,migrations/0006_backtest.sql,scripts/backtest.py"; stopping early
+[ocr] Results written to ocr-report.json
+────────────────────────────────────────────────────────
+status=complete  files_reviewed=34  comments=26
+severity: high=1, low=16, medium=9
+tokens=14314430  elapsed=10m33s
+
+✗ 存在 1 条 fail 级别发现（阈值 critical,high），门禁拦截：
+   [high/bug] ops/plan.py:77  Each `sig_combo` row is turned into an independent intent that is sized and gated against the same, unchanged `positions` snapshot (and the same unchanged `capital_cents` cash budg
+verdict=blocked
+coverage=34
+blocked=1
+────────────────────────────────────────────────────────
+门禁结论：exit 1

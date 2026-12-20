@@ -1,0 +1,16 @@
+run_id=50559448712
+sha=453fe4312bb9d4fb7605a7209bb65276f8c0c8b5
+verdict=blocked
+exit=1
+reviewable=34
+coverage=34
+high=1
+degraded=false
+pr=6
+check=ocr 质量门禁
+trigger=pull_request
+conclusion=failure
+files_reviewed=34
+run_url=https://github.com/ClementGu/quant-modules/actions/runs/50559448712
+audit_only=false
+ts=2026-12-20T00:39:31Z
