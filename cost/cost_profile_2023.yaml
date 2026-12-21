@@ -2,17 +2,17 @@
 version: 1
 effective_from: "2023-08-28"
 commission:
-  rate: 0.00025
+  rate: 0.0002585
   min_fee_cents: 500
 stamp_tax:
   sell_rate: 0.0005
 transfer_fee:
-  rate: 0.00001
+  rate: 0.000009
 slippage:
   mode: none
   tiers: []
 evidence:
   stamp_tax: "财政部/税务总局 2023-08-28 减半至 0.05%（公开规则）"
-  commission: "[推断] 沿用现版口径"
-  transfer_fee: "[推断] 沿用现版口径"
+  commission: "[推断] 沿用现版反推口径（2026-12-22 主人定：按交割单实测反推）"
+  transfer_fee: "[推断] 沿用现版反推口径（2026-12-22 主人定：按交割单实测反推）"
   slippage: null
