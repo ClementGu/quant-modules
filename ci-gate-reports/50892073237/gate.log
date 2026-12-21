@@ -1,0 +1,40 @@
+▸ base=main
+open-code-review v1.14.3 (f6379f71) linux/amd64
+built at: 2026-11-24T08:10:10Z
+https://github.com/alibaba/open-code-review
+▸ 判定脚本来自 origin/main
+▸ provider=deepseek model=deepseek-reasoner（key 由环境变量注入）
+▸ mode=review --from origin/main
+[ocr] 3 file(s) changed, reviewing 1 in /home/runner/work/quant-modules/quant-modules
+[ocr] Skipping tests/test_backtest.py — filtered by path/extension rules
+[ocr] Skipping tests/test_core.py — filtered by path/extension rules
+[ocr] Filtered 2 file(s) by include/exclude rules
+[ocr] estimated cost: ~1 file(s), est. 24K input + 5K output ≈ 29K total tokens (rough; agent tool-use inflates this — actual reported after run)
+[ocr] token budget: 14.0M (dispatch stops once exceeded)
+[ocr] Skipping plan phase for group "core/context.py" (1 file(s), max 40 lines, total 40 lines)
+[ocr]   ▶ file_read end_line=230 file_path=core/context.py start_line=1
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=daily_dates
+[ocr]   ✔ code_search (4ms)
+[ocr]   ▶ code_search search_text=idx_kline_date
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=520 file_path=tests/test_core.py start_line=460
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ code_search search_text=def _wrap_sqlite file_patterns=[core/errors.py]
+[ocr]   ✔ code_search (3ms)
+[ocr]   ▶ file_read end_line=60 file_path=core/errors.py start_line=30
+[ocr]   ✔ file_read (2ms)
+[ocr] Round 1/2 added no new findings for group "core/context.py"; stopping early
+[ocr] Results written to ocr-report.json
+────────────────────────────────────────────────────────
+status=complete  files_reviewed=1  comments=0
+tokens=85752  elapsed=32s
+
+✓ 通过：1 个文件审过，critical,high 级别 0 条。
+  注意口径：这只说明「ocr 没报严重问题」，不等于代码合格——
+  官方承认其大 PR 召回低于通用 agent，是拿召回换精度。
+verdict=pass
+coverage=1
+blocked=0
+────────────────────────────────────────────────────────
+门禁结论：exit 0
