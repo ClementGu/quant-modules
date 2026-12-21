@@ -464,6 +464,50 @@ def test_as_of_none_caps_to_data_as_of():
             reader.close()
 
 
+def test_daily_dates_cte_matches_distinct_sql():
+    """C8：daily_dates 的递归 CTE 实现必须与旧 SELECT DISTINCT 逐项等价（含 as_of 封顶/空区间/跨多票）。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "market.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(
+            "CREATE TABLE daily_kline (market TEXT, code TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL, amount_cents INTEGER);"
+            "CREATE INDEX idx_kline_date ON daily_kline (date);"
+        )
+        rows = []
+        for code in ("600000", "600001"):
+            for d in ("2026-12-08", "2026-12-09", "2026-12-10", "2026-12-14"):
+                rows.append(("sh", code, d, 1, 2, 0.5, 1.5, 100, 10000))
+        conn.executemany("INSERT INTO daily_kline VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        conn.commit()
+        conn.close()
+
+        reader = SqliteMarketReader(db)
+        try:
+            def old(start, end, as_of):
+                cap = reader._cap(as_of)
+                return [r[0] for r in reader.conn.execute(
+                    "SELECT DISTINCT date FROM daily_kline WHERE date>=? AND date<=? AND date<=? ORDER BY date",
+                    (start, end, cap)).fetchall()]
+
+            cases = [
+                ("0001-01-01", "2026-12-31", None),
+                ("2026-12-09", "2026-12-14", None),
+                ("2026-12-09", "2026-12-14", "2026-12-10"),
+                ("2026-12-10", "2026-12-10", "2026-12-10"),
+                ("2026-12-15", "2026-12-20", None),
+                ("2026-12-20", "2026-12-15", None),
+            ]
+            for start, end, as_of in cases:
+                got = reader.daily_dates(start, end, as_of=as_of)
+                assert got == old(start, end, as_of), (start, end, as_of, got)
+            assert reader.daily_dates("2026-12-09", "2026-12-14", as_of=None) == [
+                "2026-12-09", "2026-12-10", "2026-12-14"]
+            assert reader.daily_dates("2026-12-09", "2026-12-14", as_of="2026-12-10") == ["2026-12-09", "2026-12-10"]
+            assert reader.daily_dates("2026-12-20", "2026-12-15") == []
+        finally:
+            reader.close()
+
+
 def test_run_params_hash_exact_formula():
     # §8.x-7 / §3.5 O1：run_params_hash 与 sha256(canonical_json(...)) 算式一致
     h = compute_run_params_hash({"trend": "h1"}, "ch", "2026-12-10", "lh", "v1")

@@ -161,11 +161,8 @@ def test_window_cost_hash_zero_trade_uses_selected_versions():
     """零成交窗口：cost_profile_hash = 本窗口逐日实际选中的版本（不回退全版本聚合）。"""
     import importlib.util
     from types import SimpleNamespace
-    # test_cli_end_to_end 注入的 sys.modules["cost.profile"] 假体会泄漏到本用例
-    # （该文件按名字序运行），先弹出假模块、用真实 cost 包（已知测试缺口，见回执）。
-    for _m in ("cost", "cost.model", "cost.profile"):
-        sys.modules.pop(_m, None)
-    importlib.invalidate_caches()
+    # 真实 cost 包路径（test_cli_end_to_end 的假 cost 已用 _fake_cost 还原，不再泄漏）
+    assert not getattr(sys.modules.get("cost"), "_fake", False), "假 cost 残留，用例顺序/还原有回归"
     spec = importlib.util.spec_from_file_location(
         "bt_cli", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "backtest.py"))
     bt = importlib.util.module_from_spec(spec)
@@ -401,8 +398,15 @@ dq: {min_bars_per_day: 100}
     store.close()
 
 
-def _install_fake_cost(complete=True):
+_FAKE_COST_NAMES = ("cost", "cost.model", "cost.profile")
+
+
+@contextlib.contextmanager
+def _fake_cost(complete=True):
+    """注入假 cost 包，退出时按原状还原 sys.modules（防跨用例/跨文件泄漏）。"""
+    saved = {name: sys.modules.get(name) for name in _FAKE_COST_NAMES}
     cost, model, profile = types.ModuleType("cost"), types.ModuleType("cost.model"), types.ModuleType("cost.profile")
+    cost._fake = True                    # 标记，供泄漏断言辨认
     data = {"commission": {"rate": 0.00025, "min_fee_cents": 500}, "stamp_tax": {"sell_rate": 0.0005},
             "transfer_fee": {"rate": 0.00001}, "slippage": {"mode": "none" if not complete else "fixed", "tiers": []}}
     model.compute_fees = lambda qty, price, side, p: stub_fees(0 if complete else None).fees_fn(qty, price, side, "")
@@ -412,6 +416,14 @@ def _install_fake_cost(complete=True):
     cost.model, cost.profile = model, profile
     for name, mod in (("cost", cost), ("cost.model", model), ("cost.profile", profile)):
         sys.modules[name] = mod
+    try:
+        yield
+    finally:
+        for name, mod in saved.items():
+            if mod is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = mod
 
 
 def test_cli_end_to_end(tmp):
@@ -420,7 +432,6 @@ def test_cli_end_to_end(tmp):
     from test_run import RUN_DATE, _write_limit_rules
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
     import backtest as cli
-    _install_fake_cost(False)
     market_db = _signal_market(tmp)
     rules = _write_limit_rules(tmp)
     days = _weekdays_ending(RUN_DATE, 6)
@@ -454,7 +465,10 @@ def test_cli_end_to_end(tmp):
         conn.close()
         return code, out.getvalue(), snap
 
-    code, text, first = go()
+    with _fake_cost(False):
+        code, text, first = go()
+    check("A-8 假 cost 不泄漏 sys.modules", not getattr(sys.modules.get("cost"), "_fake", False),
+          sorted(m for m in _FAKE_COST_NAMES if m in sys.modules))
     line = json.loads(text.strip().splitlines()[-1])
     check("A-8 退出码 0", code == 0, code)
     check("A-14 首行固定文本", text.splitlines()[0] == cli.RANK_ONLY_LINE, text[:80])
@@ -463,14 +477,15 @@ def test_cli_end_to_end(tmp):
                                           "n_closed", "win_rate", "degraded_reasons", "combo"}, sorted(line))
     check("A-8 组合统计", line["combo"]["combo_id"] == "trend_only" and line["combo"]["n_signals"] > 0, line["combo"])
     check("A-8 bt_id 形如 bt-起-止-序号", line["bt_id"] == f"bt-{days[0]}-{days[-1]}-0001", line["bt_id"])
-    _, _, second = go()
-    check("A-9 两次回测逐字节一致", first == second)
-    conn = sqlite3.connect(market_db)
-    conn.execute("UPDATE daily_kline SET close = close * 1.5 WHERE code = '600000' AND date = ?", (days[2],))
-    conn.commit()
-    conn.close()
-    _, _, third = go()
-    check("A-9 改 1 根 bar 输出变", first != third)
+    with _fake_cost(False):
+        _, _, second = go()
+        check("A-9 两次回测逐字节一致", first == second)
+        conn = sqlite3.connect(market_db)
+        conn.execute("UPDATE daily_kline SET close = close * 1.5 WHERE code = '600000' AND date = ?", (days[2],))
+        conn.commit()
+        conn.close()
+        _, _, third = go()
+        check("A-9 改 1 根 bar 输出变", first != third)
 
 
 def test_H21_fallback_calendar_head():
