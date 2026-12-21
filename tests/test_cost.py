@@ -26,17 +26,28 @@ def test_A28_commission_min_fee_and_normal():
     # qty=1000 股 × ¥10 = ¥10,000 = 1,000,000 分；×0.00025 = 250 < 500 → 最低佣金 500
     r = compute_fees(qty=1000, price=10.0, side="buy", profile=p)
     assert r["gross_cents"] == 1000000, r
-    assert r["commission_cents"] == 500, r            # max(250, 500)
+    assert r["commission_cents"] == 500, r            # max(258, 500) → 最低佣金 500
     assert r["stamp_tax_cents"] == 0, r               # 买入无印花税（0，非 NULL）
-    assert r["transfer_fee_cents"] == 10, r           # round(1000000×0.00001)=10
+    assert r["transfer_fee_cents"] == 9, r            # round(1000000×0.000009)=9（2026-12-22 反推口径）
     assert r["slippage_cents"] == 0, r                # mode none
-    # gross=10000000 分（10 万元）：commission = 2500（>500），stamp 卖出 5000，transfer 100
+    # gross=10000000 分（10 万元）：commission = round(10000000×0.0002585)=2585（>500）
     s = compute_fees(qty=1000, price=100.0, side="sell", profile=p)
     assert s["gross_cents"] == 10000000, s
-    assert s["commission_cents"] == 2500, s
+    assert s["commission_cents"] == 2585, s
     assert s["stamp_tax_cents"] == 5000, s            # 仅卖出
-    assert s["transfer_fee_cents"] == 100, s
-    assert s["fee_total_cents"] == 2500 + 5000 + 100 + 0, s
+    assert s["transfer_fee_cents"] == 90, s
+    assert s["fee_total_cents"] == 2585 + 5000 + 90 + 0, s
+
+
+def test_A28c_real_fill_rates_reproduce_master_broker_fees():
+    """2026-12-22 主人定：费率按平安两笔交割单实测反推，逐分复现 5.17 / 14.93。"""
+    p = _ship()
+    b = compute_fees(1, 19229.17, "buy", p)
+    assert (b["gross_cents"], b["commission_cents"], b["transfer_fee_cents"],
+            b["stamp_tax_cents"], b["fee_total_cents"]) == (1922917, 500, 17, 0, 517), b
+    s = compute_fees(1, 19449.07, "sell", p)
+    assert (s["gross_cents"], s["commission_cents"], s["transfer_fee_cents"],
+            s["stamp_tax_cents"], s["fee_total_cents"]) == (1944907, 503, 18, 972, 1493), s
 
 
 def test_A28b_round_half_up():

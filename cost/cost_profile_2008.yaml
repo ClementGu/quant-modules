@@ -3,17 +3,17 @@
 version: 1
 effective_from: "2008-09-19"
 commission:
-  rate: 0.00025
+  rate: 0.0002585
   min_fee_cents: 500
 stamp_tax:
   sell_rate: 0.001
 transfer_fee:
-  rate: 0.00001
+  rate: 0.000009
 slippage:
   mode: none
   tiers: []
 evidence:
   stamp_tax: "财政部/国税总局 2008-09-19 单方征收 1‰（公开规则）"
-  commission: "[推断] 沿用现版口径"
-  transfer_fee: "[推断] 沿用现版口径"
+  commission: "[推断] 沿用现版反推口径（2026-12-22 主人定：按交割单实测反推）"
+  transfer_fee: "[推断] 沿用现版反推口径（2026-12-22 主人定：按交割单实测反推）"
   slippage: null
