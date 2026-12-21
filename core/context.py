@@ -1,5 +1,6 @@
 """只读市场数据接口 + 运行上下文（详设 v3.2.2 §3.3 / 协议 v2.5 §4）。"""
 
+import json
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -93,6 +94,7 @@ class SqliteMarketReader:
             self._conn.close()
             raise
         self._data_as_of = None   # 懒加载：首次访问 data_as_of 时算一次并缓存
+        self._date_index = None   # 懒加载：daily_kline 是否有以 date 起头的索引（C8 选路）
 
     @property
     def conn(self):
@@ -171,10 +173,46 @@ class SqliteMarketReader:
         """daily_kline 实际出现过的日期（降级日历，协议 v2.8 §4 F1-4 / §7.3）。
 
         trade_calendar 空时，run.py 用它作降级日历；只返回 ≤ as_of 的日期。
+
+        C8 性能：`SELECT DISTINCT date ... ORDER BY date` 要扫区间内全部 (code,date) 行
+        （实测 18 年段 ~2.8s、全史 ~16s），而回退日历每次都要它。改成沿 idx_kline_date
+        跳扫的递归 CTE：每个交易日一次 MIN(date) 索引定位，O(交易日数 × log N)，
+        全史 8842 天实测 ~0.5s、2008 段 ~0.01s；结果与 DISTINCT 逐项相同（同 test 断言）。
         """
         cap = self._cap(as_of)
+        up = end if cap >= end else cap
+        if start > up:
+            return []
+        if self._has_date_index():
+            sql = (
+                "WITH RECURSIVE d(x) AS ("
+                " SELECT (SELECT MIN(date) FROM daily_kline WHERE date>=? AND date<=?)"
+                " UNION ALL"
+                " SELECT (SELECT MIN(date) FROM daily_kline WHERE date > d.x AND date<=?)"
+                " FROM d WHERE d.x IS NOT NULL"
+                ") SELECT x FROM d WHERE x IS NOT NULL ORDER BY x"
+            )
+            return [r["x"] for r in self._conn.execute(sql, (start, up, up)).fetchall()]
+        # 无 date 索引时递归 CTE 会逐日全表扫（更慢）：回落 DISTINCT（数据层 0001_init 契约有索引，此路仅兜底）
         sql = "SELECT DISTINCT date FROM daily_kline WHERE date>=? AND date<=? AND date<=? ORDER BY date"
-        return [r["date"] for r in self._conn.execute(sql, (start, end, cap)).fetchall()]
+        return [r["date"] for r in self._conn.execute(sql, (start, up, up)).fetchall()]
+
+    def _has_date_index(self) -> bool:
+        """daily_kline 上是否存在以 date 为前导列的索引（数据层 0001_init 的 idx_kline_date）。"""
+        if self._date_index is None:
+            found = False
+            try:
+                for idx in self._conn.execute("PRAGMA index_list(daily_kline)").fetchall():
+                    name = idx[1]
+                    cols = [r[2] for r in self._conn.execute(
+                        f"PRAGMA index_info({json.dumps(name)})").fetchall()]
+                    if cols and cols[0] == "date":
+                        found = True
+                        break
+            except sqlite3.DatabaseError:
+                found = False
+            self._date_index = found
+        return self._date_index
 
     @_wrap_sqlite
     def meta(self, market, code) -> Meta | None:
