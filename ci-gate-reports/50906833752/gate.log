@@ -1,0 +1,34 @@
+▸ base=main
+open-code-review v1.14.3 (f6379f71) linux/amd64
+built at: 2026-11-24T08:10:10Z
+https://github.com/alibaba/open-code-review
+▸ 判定脚本来自 origin/main
+▸ provider=deepseek model=deepseek-reasoner（key 由环境变量注入）
+▸ mode=review --from origin/main
+[ocr] 4 file(s) changed, reviewing 3 in /home/runner/work/quant-modules/quant-modules
+[ocr] Skipping tests/test_cost.py — filtered by path/extension rules
+[ocr] Filtered 1 file(s) by include/exclude rules
+[ocr] estimated cost: ~3 file(s), est. 59K input + 16K output ≈ 75K total tokens (rough; agent tool-use inflates this — actual reported after run)
+[ocr] token budget: 14.0M (dispatch stops once exceeded)
+[ocr] Skipping LLM grouping for 3 file(s), 30 changed line(s) — reviewing as one group
+[ocr] Skipping plan phase for group "cost/cost_profile.yaml,cost/cost_profile_2008.yaml,cost/cost_profile_2023.yaml" (3 file(s), max 14 lines, total 30 lines)
+[ocr]   ▶ file_read file_path=cost/cost_profile.yaml
+[ocr]   ✔ file_read (2ms)
+[ocr]   ▶ file_read file_path=cost/cost_profile_2008.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr]   ▶ file_read file_path=cost/cost_profile_2023.yaml
+[ocr]   ✔ file_read (1ms)
+[ocr] Round 1/2 added no new findings for group "cost/cost_profile.yaml,cost/cost_profile_2008.yaml,cost/cost_profile_2023.yaml"; stopping early
+[ocr] Results written to ocr-report.json
+────────────────────────────────────────────────────────
+status=complete  files_reviewed=3  comments=0
+tokens=10661  elapsed=3s
+
+✓ 通过：3 个文件审过，critical,high 级别 0 条。
+  注意口径：这只说明「ocr 没报严重问题」，不等于代码合格——
+  官方承认其大 PR 召回低于通用 agent，是拿召回换精度。
+verdict=pass
+coverage=3
+blocked=0
+────────────────────────────────────────────────────────
+门禁结论：exit 0
